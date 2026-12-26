@@ -2,7 +2,7 @@
   "defaultBranch": "main",
   "cudaVersion": "13.0.2",
   "cudaLinuxImage": "nvidia/cuda:13.0.2-devel-ubuntu24.04",
-  "cudaWindowsSubPackages": ["nvcc", "crt", "nvvm", "cudart", "cublas", "cublas_dev"],
+  "cudaWindowsSubPackages": ["nvcc", "crt", "nvvm", "cudart", "cublas", "cublas_dev", "nvml_dev"],
   "cudaArchs": "75-real;80-real;86-real;89-real;120",
   "hipArchs": "gfx1030;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201",
   "ccacheMaxSize": "2G",

@@ -43,7 +43,7 @@ For interactive menu, run ci/Release.cmd or ci/release.sh, which run `ci/release
 3. **App-only releases skip engines cleanly.** `release.ts` checks `git diff` against the previous published release
    with engines and defaults to installers only (4–6 minutes uncached in `v0.2.60-rc4`–`rc5`) when only `app/` or docs
    changed.
-4. **Windows CUDA installs only needed sub-packages** (`nvcc`, `crt`, `nvvm`, `cudart`, `cublas`, `cublas_dev`) instead
+4. **Windows CUDA installs only needed sub-packages** (`nvcc`, `crt`, `nvvm`, `cudart`, `cublas`, `cublas_dev`, `nvml_dev`) instead
    of the full CUDA Toolkit (which took 8.4 minutes in `v0.2.60-rc4` and 13.6 minutes in `v0.2.60-rc5`; sub-package
    install time on CUDA 13.0.2 has not been measured yet).
 5. **Installer jobs cache `npm` and Rust (`cargo`)** via `actions/setup-node` and `Swatinem/rust-cache` (cached time
