@@ -8,6 +8,12 @@ statement about a later release. Current numbers are in the [README](../../READM
 that Strataq no longer has; they are in the git history.
 
 
+## 2026-12
+
+| Folder | What | Files |
+| --- | --- | ---: |
+| [2026-12-28-strataq-strata-llama](2026-12-28-strataq-strata-llama/) | Strataq, Strata and llama.cpp on the same models (prepared, no results yet) | 6 |
+
 ## 2026-11
 
 | Folder | What | Files |

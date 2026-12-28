@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Prepares the other two programs of the comparison in the work folder. Starts no model and uses no GPU.
+#   prepare.sh programs       download llama.cpp and Strata (official builds, about 2 GB) and make them run on NixOS
+#   prepare.sh strata-nc      build the Strata program that reads Mistral 5 Nano GGUFs (needs a free PC: 8 GB of RAM)
+#   prepare.sh strata-qwen4   let Strata prepare Qwen4-35B (needs read access to the model, and about 35 GB of disk)
+# WORK=DIR chooses the work folder (default: ../bench-3way beside the checkout), MODELS=DIR the models' folder.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+checkout=$(cd "$here/../../.." && pwd)
+WORK=${WORK:-$checkout/../bench-3way}
+MODELS=${MODELS:-/var/lib/strataq/models}
+STRATA_COMMIT=464a7bde8
+mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) && cd "$WORK"
+
+programs() {
+  local llama=https://github.com/ggml-org/llama.cpp/releases/download/b13743
+  local strata=https://github.com/Niko1221/Strata/releases/download
+  unpack llama 1 $llama/llama-b13743-bin-ubuntu-cuda-13.5-x64.tar.gz \
+    a0976811169a5bf1cc20bf7dcce5b505cf89d06b640efa2c91035da586b0b0e9
+  unpack llama-cudart 1 $llama/cudart-llama-b13743-bin-ubuntu-cuda-13.5-x64.tar.gz \
+    56a8663c5a02b0fe30c01ec2c632459091d9e334fcadd4535e950716ca969715
+  unpack strata-engine 0 $strata/v0.2.42/strata-engine-0.1.94-linux-x86_64-cuda-cuda13.tar.gz \
+    67a45d7d7e1c9b5e15f13ee402eae61053db774ef8bf48f707d7fbeb00120740
+  unpack strata-control 0 $strata/v0.2.44/strata-control-0.1.96-linux-x86_64.tar.gz \
+    44ed657d2937d18c30d934616429eb80455b0022ce7f9cb01dc7719a65bfdc88
+  [ ! -e /etc/NIXOS ] || patch_for_nixos
+}
+
+# unpack FOLDER STRIPPED_LEVELS URL SHA256: downloads and checks an archive, unless FOLDER is there already
+unpack() {
+  local archive=dl/${3##*/}
+  [ ! -d "$1" ] || { echo "$1: already there"; return; }
+  mkdir -p dl
+  [ -f "$archive" ] || { curl -fL --retry 5 -o "$archive.part" "$3" && mv "$archive.part" "$archive"; }
+  echo "$4  $archive" | sha256sum -c
+  rm -rf "$1.part" && mkdir "$1.part"
+  tar -xzf "$archive" -C "$1.part" --strip-components="$2" --no-same-owner
+  mv "$1.part" "$1"
+}
+
+# NixOS has no system loader or libraries where ordinary Linux programs look for them
+patch_for_nixos() {
+  local tools patchelf glibc libs file
+  tools=$(nix build --no-link --print-out-paths --inputs-from "path:$(flake_folder)" nixpkgs#patchelf \
+    nixpkgs#gcc.cc.lib nixpkgs#glibc.out nixpkgs#openssl.out)
+  patchelf=$(grep patchelf <<<"$tools")/bin/patchelf glibc=$(grep glibc <<<"$tools")/lib
+  libs="\$ORIGIN:\$ORIGIN/../lib:$WORK/llama-cudart:/run/opengl-driver/lib"
+  for file in $(grep -v patchelf <<<"$tools"); do libs+=:$file/lib; done
+  while read -r file; do
+    # (a script or data file is not an ELF file, and a library has no loader)
+    "$patchelf" --print-rpath "$file" >/dev/null 2>&1 || continue
+    "$patchelf" --set-rpath "$libs" "$file"
+    "$patchelf" --set-interpreter "$glibc/ld-linux-x86-64.so.2" "$file" 2>/dev/null || true
+  done < <(find llama llama-cudart strata-engine strata-control -type f \( -perm -u+x -o -name '*.so*' \))
+}
+
+strata-nc() {
+  need_ram 12
+  [ -f devenv.sh ] || nix print-dev-env "path:$(flake_folder)" >devenv.sh
+  rm -rf strata-src && mkdir strata-src
+  git -C "$checkout/../Strata" archive $STRATA_COMMIT engine | tar -x -C strata-src
+  set +u; source devenv.sh; set -u
+  cmake -S strata-src/engine/src/nemochonk -B strata-nc.build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CUDA_ARCHITECTURES=86
+  nice -n 19 cmake --build strata-nc.build --target strata-nemochonk -j 4
+  mkdir -p strata-nc && cp strata-nc.build/strata-nemochonk strata-nc/
+}
+
+strata-qwen4() {
+  local name=Qwen4-35B-A3B-Unbound-Q6_K-Paired drafter=mtp-Qwen4-35B-A3B-Unbound-Q8_0.gguf
+  local model=$MODELS/$name
+  [ -r "$model/$name-00001-of-00002.gguf" ] || { echo "Can't read $model" >&2; exit 1; }
+  need_ram 12
+  # Strata runs the user's own file as the closest size it publishes, another Q6_K fine-tune
+  (cd strata-control && XDG_DATA_HOME=$WORK/strata-home XDG_CONFIG_HOME=$WORK/strata-home/config \
+    CUDA_DEVICE_ORDER=PCI_BUS_ID python/bin/python3 setup.py --setup --yes --no-start \
+    --family qwen4-35b-a3b --model AD-Uncensored-Q6_K --custom-label Unbound-Q6_K-Paired \
+    --gguf-dir "$model/$name-00001-of-00002.gguf" --gguf-file "shard1=$model/$name-00001-of-00002.gguf" \
+    --gguf-file "shard2=$model/$name-00002-of-00002.gguf" --gguf-file "mtp=$model/$drafter" --mtp on \
+    --vision no --parallel 1 --gpus 0,1 --context 32768 --data-dir "$WORK/strata-data")
+  # The run configuration that setup wrote, with the engine that runs on NixOS
+  strata-control/python/bin/python3 - strata-control/strata-*custom-*.json <<'PYTHON'
+import json, os, sys
+config = json.load(open(sys.argv[1], encoding='utf-8-sig'))
+config['exe'] = os.path.abspath('strata-engine/strata')
+json.dump(config, open('strata-qwen4.json', 'w'), indent=1)
+PYTHON
+}
+
+need_ram() {
+  local free=$(( $(awk '/MemAvailable/ { print $2 }' /proc/meminfo) / 1048576 ))
+  (( free >= $1 )) && return
+  echo "Only $free GiB of RAM are free, and this needs $1. Stop other programs first." >&2
+  exit 1
+}
+
+# A copy of the checkout's flake by itself: in the checkout, Nix would copy gigabytes of builds
+flake_folder() {
+  mkdir -p flake && cp "$checkout"/flake.{nix,lock} flake/ && echo "$WORK/flake"
+}
+
+case ${1:-} in
+  programs | strata-nc | strata-qwen4) "$1" ;;
+  *) sed -n '2,6s/^# \?//p' "$here/prepare.sh"; exit 1 ;;
+esac
