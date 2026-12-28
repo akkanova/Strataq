@@ -3,6 +3,7 @@
 // hidden state before it, so the drafter reads tokens that the model has run without running its own layer.
 #include "strata/models/nemochonk/model.hpp"
 
+#include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/sampler.hpp"
@@ -13,6 +14,7 @@
 namespace strata::nemochonk {
 
 void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row) {
+    const core::OnDevice on(device_);
     const DrafterWeights& w = *weights_.drafter();
     const size_t N = (size_t) geometry().n_embd;
     const bool is_step = row + n <= kWindowTokens;
@@ -27,6 +29,7 @@ void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n
 
 int Model::draft(const ConversationState& c, int32_t token, int64_t first, int n, int vocabulary, int32_t* out,
                  const std::function<bool(int, float)>& keep, std::vector<int32_t>& experts) {
+    const core::OnDevice on(device_);
     const DrafterWeights& w = *weights_.drafter();
     const Geometry& g = geometry();
     const size_t K = (size_t) g.n_expert_used;

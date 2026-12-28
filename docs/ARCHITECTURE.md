@@ -47,8 +47,8 @@ An engine program is a command loop plus a model. The loop speaks the server's l
 - **The paged engine** — `engine/src/common/serve/paged_engine.cpp`, with its start in `paged_start.cpp`. Conversations live
   in page pools (GPU, RAM, SSD): several decode in one step, and one that is not decoding is paused down a tier
   instead of dropped. `strata-qwen4` (`engine/src/program/qwen4_main.cpp`) runs it for Qwen3.8, Qwen4-35B and
-  Qwen3.6, `strata-ds41` (`engine/src/program/ds41_main.cpp`) for DeepSeek V4.1, and on one GPU `strata-nemochonk`
-  (`engine/src/program/nemochonk_main.cpp`) for Mistral 5 Nano and `strata-glimmer`
+  Qwen3.6, `strata-ds41` (`engine/src/program/ds41_main.cpp`) for DeepSeek V4.1, `strata-nemochonk`
+  (`engine/src/program/nemochonk_main.cpp`) for Mistral 5 Nano, and on one GPU `strata-glimmer`
   (`engine/src/program/glimmer_main.cpp`) for Muse Glimmer, which has no experts: its pools hold conversations only. The `PagedModel` adapters of the first two
   share the layer-2 `CardPipelineModel` base (`engine/include/strata/models/common/card_stage.hpp`): each card
   supplies a `CardStage` for launch, poll and state-write waits. Preparing, finishing and committing a group stay in

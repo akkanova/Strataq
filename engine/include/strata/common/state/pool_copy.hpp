@@ -32,6 +32,16 @@ struct RegionSpan {
     std::vector<RegionRange> ranges;
 };
 
+/// Gets one card's part of a model whose layout starts with a fixed region that packs the recurrent state of its
+/// layers: `bytes` of that region from `offset` on, then the `count` regions from `first` on.
+inline RegionSpan get_packed_span(uint64_t offset, uint64_t bytes, size_t first, size_t count = SIZE_MAX) {
+    RegionSpan span;
+    span.first = first;
+    span.count = count;
+    span.ranges.push_back({0, offset, bytes});
+    return span;
+}
+
 /// Copies conversation `from_id`'s blocks in pool `from` into conversation `to_id`'s in pool `to`: per piece of
 /// `to_span` (the fixed share, explicit ranges, then consecutive regions), as many first blocks as `to` holds, from
 /// the piece in the same place of `from_span`, which must hold them too. The spans have as many pieces, with matching

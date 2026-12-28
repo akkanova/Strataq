@@ -46,6 +46,7 @@
 #include "strata/common/experts/layer_split.hpp"
 #include "strata/common/experts/ram_experts.hpp"
 #include "strata/common/serve/paged_model.hpp"
+#include "strata/common/serve/split_stages.hpp"
 #include "strata/common/spec/step.hpp"
 
 #include <algorithm>
@@ -231,12 +232,12 @@ CardPoolPlan plan_card_pool(const PagedCard& card, const PagedSettings& s, const
 /// Gets the memory report's names of a pool's experts (PagePoolConfig::label_expert) for a model of `n_layers` layers,
 /// whose drafter's experts, kept as the layers from `n_layers` on, are named as the drafter's.
 std::function<strata::core::MemoryLabel(strata::core::ExpertKey, uint64_t)> get_expert_labels(int64_t n_layers);
-/// Plans and reports DeepSeek's initial cuts using PagedEngine's planner, one tokens_min conversation, and experts
-/// in hottest-first ranked_layers order. Repeated GPUs share free memory unless --gpu-mib sets each stage's memory.
-/// Returns no cuts if planning fails.
-std::vector<int64_t> plan_start_split(const std::vector<int>& devices, const PagedSettings& s, uint64_t keep,
-                                      const strata::core::LayerSizes& sizes, std::vector<int32_t> ranked_layers,
-                                      const std::string& program);
+/// Validates explicit cuts, or plans and reports cuts for `stages` without them. The plan reserves one conversation
+/// of tokens_min tokens and `keep` bytes per GPU; `ranked_layers` lists the experts' layers, hottest first.
+/// Repeated GPUs share free memory unless --gpu-mib sets each stage's memory. Returns "" on success, else the reason.
+std::string fill_split_cuts(SplitStages& stages, const PagedSettings& s, uint64_t keep,
+                            const strata::core::LayerSizes& sizes, std::vector<int32_t> ranked_layers,
+                            const std::string& program);
 /// Gets GPU `dev`'s allocator of chunks of `chunk_bytes` (get_chunk_bytes).  On a GPU with virtual memory (vmm.hpp)
 /// the chunks are mapped back to back in one address range as large as the GPU's memory (ChunkMemory::contiguous), so
 /// that a pool's runs may cross them; else each is an allocation of its own.  On Windows, an integrated GPU's chunks

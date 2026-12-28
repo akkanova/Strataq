@@ -4,6 +4,7 @@
 #include "strata/base/settings.hpp"
 #include "strata/models/nemochonk/read_geometry.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace strata::nemochonk {
@@ -13,27 +14,25 @@ constexpr uint32_t kNvfp4 = 40;
 
 }  // namespace
 
-bool Weights::load(const std::string& path, const std::string& drafter, std::string& err) {
+bool Weights::open(const std::string& path, const std::string& drafter, std::string& err) {
     try {
-        err = read_geometry(open(path), geometry_);
+        err = read_geometry(DenseWeights::open(path), geometry_);
         if (!err.empty())
             return false;
         keeps_bf16_ = settings().is_on("keep-bf16", false);
         const Geometry& g = geometry_;
-        layers_.resize(g.layers.size());   // (fill writes into it)
-        experts_.resize(g.layers.size());
-        for (size_t l = 0; l < layers_.size(); ++l)
-            place_layer(l, "blk." + std::to_string(l) + ".");
-        place_floats(head_read_, "hc_head_read.weight", {g.streams});
-        place_floats(head_norm_, "output_norm.weight", {g.n_embd});
-        place_matrix(head_, {{"output.weight", g.n_vocab}}, g.n_embd);
         set_embedding("token_embd.weight", g.n_embd, g.n_vocab);
-        if (!drafter.empty()) {
-            open(drafter);
-            place_drafter(drafter_, find_layer_of("nextn.eh_proj.weight"), experts_.emplace_back());
-            has_drafter_ = true;
+        has_drafter_ = !drafter.empty();
+        if (has_drafter_)
+            DenseWeights::open(drafter);
+        layers_.resize(g.layers.size());   // (fill writes into it)
+        experts_.resize(g.layers.size() + has_drafter_);
+        for (size_t l = 0; l < layers_.size(); ++l) {
+            place_layer(l);
+            layer_bytes_.push_back(forget_places());
         }
-        fill();
+        place_end();
+        layer_bytes_.back() += forget_places();
         return true;
     } catch (const std::exception& e) {
         err = e.what();
@@ -41,8 +40,43 @@ bool Weights::load(const std::string& path, const std::string& drafter, std::str
     }
 }
 
-void Weights::place_layer(size_t layer, const std::string& p) {
+bool Weights::hold_layers(int64_t lb, int64_t le, std::string& err) {
+    const int64_t end = geometry_.n_layers();   // (as a block: what place_end places)
+    const auto is_wanted = [&](int64_t block) { return block == end ? le == end : block >= lb && block < le; };
+    const auto release_layer = [&](int64_t block) {
+        release(block);
+        if (block == end)
+            return;
+        layers_[(size_t) block] = {};
+        place_layer((size_t) block);   // (so that its shapes stay known)
+        forget_places();
+    };
+    std::vector<int64_t> loaded;
+    try {
+        for (int64_t block = 0; block <= end; ++block) {
+            if (!is_wanted(block) || holds(block))
+                continue;
+            if (block == end)
+                place_end();
+            else
+                place_layer((size_t) block);
+            fill(block);
+            loaded.push_back(block);
+        }
+    } catch (const std::exception& e) {
+        err = e.what();
+        std::for_each(loaded.begin(), loaded.end(), release_layer);
+        return false;
+    }
+    for (int64_t block = 0; block <= end; ++block)
+        if (!is_wanted(block) && holds(block))
+            release_layer(block);
+    return true;
+}
+
+void Weights::place_layer(size_t layer) {
     const Geometry& g = geometry_;
+    const std::string p = "blk." + std::to_string(layer) + ".";
     const Layer kind = g.layers[layer];
     LayerWeights& w = layers_[layer];
     place_residual(w.mixer, p, "hc_attn", "attn_norm.weight");
@@ -60,6 +94,15 @@ void Weights::place_layer(size_t layer, const std::string& p) {
     }
     place_floats(w.moe.read, p + "hc_moe_read.weight", {g.streams});
     place_experts(w, p, experts_[layer]);
+}
+
+void Weights::place_end() {
+    const Geometry& g = geometry_;
+    place_floats(head_read_, "hc_head_read.weight", {g.streams});
+    place_floats(head_norm_, "output_norm.weight", {g.n_embd});
+    place_matrix(head_, {{"output.weight", g.n_vocab}}, g.n_embd);
+    if (has_drafter_)
+        place_drafter(drafter_, find_layer_of("nextn.eh_proj.weight"), experts_.back());
 }
 
 void Weights::place_residual(ResidualWeights& w, const std::string& p, const std::string& half,

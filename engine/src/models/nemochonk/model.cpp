@@ -1,6 +1,7 @@
 // src/models/nemochonk/model.cpp - see include/strata/models/nemochonk/model.hpp.
 #include "strata/models/nemochonk/model.hpp"
 
+#include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
 #include "strata/common/kernels/elementwise.hpp"
@@ -29,6 +30,7 @@ constexpr int kPadding = 64;   // weights after each row that the prompt's produ
 }  // namespace
 
 Model::~Model() {
+    const core::OnDevice on(device_);
     for (void* p : buffers_)
         core::gpu_free(p);
     core::gpu_host_free(host_embeddings_);
@@ -37,9 +39,10 @@ Model::~Model() {
         core::gpu_stream_destroy(stream_);
 }
 
-bool Model::load(const std::string& path, const std::string& drafter, int max_tokens, int64_t context,
-                 std::string& err) {
-    if (!weights_.load(path, drafter, err))
+bool Model::load(int64_t lb, int64_t le, int max_tokens, int64_t context, int device, std::string& err) {
+    device_ = device;
+    const core::OnDevice on(device_);
+    if (!set_layers(lb, le, err))
         return false;
     const Geometry& g = geometry();
     const size_t T = (size_t) std::max(max_tokens, kWindowTokens), N = (size_t) g.n_embd,
@@ -53,7 +56,7 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
         has_prompt_experts_.push_back(has_prompt_kernels);
         if (has_prompt_kernels)
             prompt_grouped = std::min(T, (size_t) kPromptGroupedTokens) * K;
-        else if (l.moe.router)
+        else if (l.moe.expert.bytes > 0)
             grouped = std::min(T, (size_t) kGroupedTokens) * K;
     }
     has_prompt_experts_.push_back(false);   // the drafter's, one token at a time
@@ -91,22 +94,24 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
               add_buffer(groups_.tile, (size_t) kernels::count_most_tiles((int64_t) entries, g.n_expert)) &&
               add_buffer(addresses_, experts) && add_buffer(on_gpu_, experts) &&
               add_buffer(window_routes_, g.layers.size() * (size_t) kWindowTokens * K);
-    if (weights_.drafter())
+    if (runs_drafter())
         ok = ok && add_buffer(window_hidden_, (size_t) kWindowTokens * N) && add_buffer(hidden_, (T + 1) * N) &&
              add_buffer(joined_, T * N) && add_buffer(guess_, 1) &&
              add_buffer(draft_routes_, (size_t) kWindowTokens * K);
     find_scratch_ = find;
     attend_scratch_ = attend;
     expert_scratch_ = expert;
-    step_inputs_.resize(g.layers.size());
+    step_inputs_.resize(g.layers.size());   // (35 MB for every layer, as the layers of a card may change)
     for (size_t l = 0; ok && l < g.layers.size(); ++l)
         ok = g.layers[l].mixer != Mixer::Gdp || add_inputs(step_inputs_[l], kWindowTokens);
     int64_t largest = 0;   // matrix that a prompt's product unpacks
     for (const LayerWeights& l : weights_.layers())
         for (const Matrix& m : {l.gdp.qkv, l.gdp.out, l.mqa.q, l.mqa.out, l.ff_up, l.ff_down, l.moe.latent_up})
             largest = std::max(largest, (int64_t) m.n_out * (m.n_in + kPadding));
-    if (const auto* drafter = weights_.drafter())
-        largest = std::max(largest, (int64_t) drafter->join.n_out * (drafter->join.n_in + kPadding));
+    if (runs_drafter()) {
+        const Matrix& join = weights_.drafter()->join;
+        largest = std::max(largest, (int64_t) join.n_out * (join.n_in + kPadding));
+    }
     if (ok && !prompt_products_.init(stream_, largest, err))
         return false;
     std::vector<int32_t> ids(T);
@@ -118,6 +123,19 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
         return false;
     }
     prepare_prompt_products();
+    return true;
+}
+
+bool Model::set_layers(int64_t lb, int64_t le, std::string& err) {
+    const core::OnDevice on(device_);
+    if (!wait()) {
+        err = "the GPU failed before its layers changed";
+        return false;
+    }
+    if (!weights_.hold_layers(lb, le, err))
+        return false;
+    lb_ = lb;
+    le_ = le;
     return true;
 }
 
@@ -133,7 +151,7 @@ template <class T> bool Model::add_buffer(T*& p, size_t count) {
 void Model::prepare_prompt_products() {
     const Geometry& g = geometry();
     bool has_gdp = false, has_mqa = false, has_moe = false;
-    for (size_t l = 0; l < g.layers.size(); ++l) {
+    for (size_t l = (size_t) lb_; l < (size_t) le_; ++l) {
         const LayerWeights& w = weights_.layers()[l];
         if (g.layers[l].mixer == Mixer::Gdp && !std::exchange(has_gdp, true)) {
             multiply(w.gdp.alpha, x_, wide_, max_tokens_);
@@ -149,6 +167,7 @@ void Model::prepare_prompt_products() {
 }
 
 bool Model::set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err) {
+    const core::OnDevice on(device_);
     const Geometry& g = geometry();
     const size_t layers = g.layers.size() + (weights_.drafter() != nullptr);
     std::vector<int32_t> on_gpu;
@@ -166,14 +185,26 @@ bool Model::set_expert_addresses(const std::vector<const uint8_t*>& at, std::str
     return false;
 }
 
-void Model::run(const std::vector<Window>& windows, const int32_t* tokens) {
+bool Model::run(const std::vector<Window>& windows, const int32_t* tokens, const float* from, float* to) {
+    const core::OnDevice on(device_);
     const int n = count_tokens(windows);
-    embed(tokens, n);
-    for (size_t l = 0; l < geometry().layers.size(); ++l)
-        run_layer(windows, l);
+    const size_t bytes = (size_t) n * (size_t) get_hand_off_floats() * sizeof(float);
+    if (lb_ == 0) {
+        embed(tokens, n);
+    } else {
+        if (!wait() ||   // (queued work may still read host_keep_)
+            !core::gpu_copy_2d_async(streams_, bytes, from, bytes, bytes, 1, stream_))
+            return false;
+        pending_ = {};
+    }
+    for (int64_t l = lb_; l < le_; ++l)
+        run_layer(windows, (size_t) l);
+    if (!runs_end())
+        return core::gpu_copy_2d_async(to, bytes, get_streams(n), bytes, bytes, 1, stream_) && wait();
     finish(n);
-    if (weights_.drafter() && n <= kWindowTokens)
+    if (runs_drafter() && n <= kWindowTokens)
         copy_rows(window_hidden_, x_, n);
+    return true;
 }
 
 void Model::embed(const int32_t* tokens, int n) {
@@ -254,7 +285,8 @@ void Model::run_gdp(const std::vector<Window>& windows, size_t layer) {
 }
 
 void Model::keep_tokens(const ConversationState& c, int n, int row) {
-    for (size_t l = 0; l < geometry().layers.size(); ++l) {
+    const core::OnDevice on(device_);
+    for (size_t l = (size_t) lb_; l < (size_t) le_; ++l) {
         if (geometry().layers[l].mixer != Mixer::Gdp)
             continue;
         const GdpInputs in = skip_rows(step_inputs_[l], row);
@@ -341,8 +373,8 @@ void Model::run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids) 
         kernels::quantize_q8_1_rows(wide_, n, latent, x_q8_, stream_);
     const bool lacks_some = lacks_experts_[layer], needs_cpu = lacks_some && !is_drafter && cpu_experts_;
     if (needs_cpu)
-        cpu_experts_->publish((int) layer, wide_, ids, expert_weights_, on_gpu_ + layer * (size_t) g.n_expert, n,
-                              stream_);
+        cpu_experts_->publish(card_, (int) layer, wide_, ids, expert_weights_, on_gpu_ + layer * (size_t) g.n_expert,
+                              n, stream_);
     const int most = is_prompt ? kPromptGroupedTokens : kGroupedTokens;
     for (int t = 0; t < n; t += most) {
         const int rows = std::min(most, n - t), entries = rows * K;
@@ -362,18 +394,20 @@ void Model::run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids) 
                                           mixed_ + (size_t) t * (size_t) latent, latent, K, rows, stream_);
     }
     if (needs_cpu)
-        cpu_experts_->add_answer(mixed_, n, stream_);
+        cpu_experts_->add_answer(card_, mixed_, n, stream_);
     kernels::rms_norm_weighted(mixed_, w.routed_norm, n, latent, (float) g.rms_eps, stream_);
     multiply(w.latent_up, mixed_, wide_, n);
     kernels::add_inplace(update_, wide_, (int64_t) n * g.n_embd, stream_);
 }
 
 bool Model::copy_window_routes(std::vector<int32_t>& ids) const {
+    const core::OnDevice on(device_);
     ids.resize(geometry().layers.size() * (size_t) (kWindowTokens * geometry().n_expert_used));
     return wait() && core::gpu_copy(ids.data(), window_routes_, ids.size() * sizeof(int32_t));
 }
 
 const float* Model::compute_logits(int token, int n) {
+    const core::OnDevice on(device_);
     multiply(weights_.head(), x_ + (size_t) token * (size_t) geometry().n_embd, logits_, n);
     return logits_;
 }
@@ -401,6 +435,9 @@ void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
     product(m.type, m.rows, x_q8_, y, m.n_in, m.n_out, n, stream_);
 }
 
-bool Model::wait() const { return core::gpu_stream_synchronize(stream_); }
+bool Model::wait() const {
+    const core::OnDevice on(device_);
+    return core::gpu_stream_synchronize(stream_);
+}
 
 }  // namespace strata::nemochonk

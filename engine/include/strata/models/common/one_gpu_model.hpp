@@ -1,5 +1,6 @@
-// include/strata/models/common/one_gpu_model.hpp - what the models that run on one GPU and read no pictures have in
-// common as a PagedModel of the paged engine: how they draw tokens, and the parts that they have no use for.
+// include/strata/models/common/one_gpu_model.hpp - what the models that read no pictures have in common as a PagedModel
+// of the paged engine (TextModel): how they draw tokens, and the parts that they have no use for.  OneGpuModel adds
+// what those of them that run on one GPU have no use for.
 #pragma once
 
 #include "strata/base/gpu/runtime.hpp"
@@ -12,10 +13,10 @@
 
 namespace strata::models {
 
-class OneGpuModel : public serve::PagedModel {
+class TextModel : public serve::PagedModel {
 public:
     /// `vocab`: the scores of a row; `max_rows`: the most rows of a step.
-    OneGpuModel(int64_t vocab, int max_rows) : vocab_(vocab), sampler_(vocab, max_rows) {}
+    TextModel(int64_t vocab, int max_rows) : vocab_(vocab), sampler_(vocab, max_rows) {}
 
     void start_request(int session, const serve::RequestStart& r) override {
         sampler_.start_request(session, r.sampling);
@@ -25,11 +26,10 @@ public:
     }
     void set_draft_rule(kernels::DraftRule) override {}   // (a guess stays when the sampler picks the same token)
 
-    bool set_card_layers(const serve::PagedCard&, std::string& err) override { return refuse_split(err); }
-    bool can_run_layers(int64_t lb, int64_t le) const override { return lb == 0 && le == facts.n_layers; }
-    core::RegionSpan get_gpu_span(const serve::PagedCard&) const override { return {}; }
-    core::RegionSpan get_ram_span(int64_t, int64_t) const override { return {}; }
-    bool attach_hop(serve::PagedCard&, std::string& err) override { return refuse_split(err); }
+    bool attach_hop(serve::PagedCard&, std::string& err) override {
+        err = "this engine's cards compute only their own layers' experts";
+        return false;
+    }
     void set_hop_holders(const int32_t*) override {}
     void report_hops() const override {}
 
@@ -57,13 +57,20 @@ protected:
     }
 
 private:
-    static bool refuse_split(std::string& err) {
+    const int64_t vocab_;
+    RowSampler sampler_;
+};
+
+class OneGpuModel : public TextModel {
+public:
+    using TextModel::TextModel;
+    bool set_card_layers(const serve::PagedCard&, std::string& err) override {
         err = "this engine runs on one GPU";
         return false;
     }
-
-    const int64_t vocab_;
-    RowSampler sampler_;
+    bool can_run_layers(int64_t lb, int64_t le) const override { return lb == 0 && le == facts.n_layers; }
+    core::RegionSpan get_gpu_span(const serve::PagedCard&) const override { return {}; }
+    core::RegionSpan get_ram_span(int64_t, int64_t) const override { return {}; }
 };
 
 }  // namespace strata::models

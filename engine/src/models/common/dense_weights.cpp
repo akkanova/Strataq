@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace strata::models {
 namespace {
@@ -24,16 +25,25 @@ size_t get_row_bytes(uint32_t type, int64_t n) {
 
 }  // namespace
 
-DenseWeights::~DenseWeights() { core::gpu_free(memory_); }
+DenseWeights::~DenseWeights() {
+    for (const auto& [id, block] : blocks_)
+        core::gpu_free(block.memory);
+}
+
+uint64_t DenseWeights::get_gpu_bytes() const {
+    uint64_t bytes = 0;
+    for (const auto& [id, block] : blocks_)
+        bytes += block.bytes;
+    return bytes;
+}
 
 const GgufFile& DenseWeights::open(const std::string& path) {
-    tensors_.clear();
     const size_t first = files_.size();
     for (const std::string& part : gguf_split_paths(path)) {
         files_.push_back(std::make_unique<GgufFile>(part, files_.size() > first ? files_[first].get() : nullptr));
         const GgufFile& file = *files_.back();
         for (const TensorInfo& t : file.tensors())
-            tensors_[t.name] = {&t, &file, files_.size() - 1};
+            tensors_.insert({t.name, {&t, &file, files_.size() - 1}});
     }
     return *files_[first];
 }
@@ -102,23 +112,41 @@ void DenseWeights::set_embedding(const std::string& name, int64_t n_embd, int64_
         throw std::runtime_error(name + " is " + embedding_.info->type_name() + ", which this engine cannot read");
 }
 
-void DenseWeights::fill() {
-    memory_ = core::gpu_alloc((size_t) bytes_, "Dense weights");
-    void* const staging = has_converted_ ? core::gpu_alloc((size_t) kStagingBytes, "Weights being converted") : nullptr;
-    const bool has_memory = memory_ && (staging || !has_converted_);
-    const bool ok = has_memory && std::all_of(copies_.begin(), copies_.end(), [&](const Copy& c) {
-        return copy(c, (uint8_t*) memory_ + c.to, staging);
+void DenseWeights::fill(int64_t block) {
+    const std::vector<Copy> copies = std::exchange(copies_, {});
+    const std::vector<Pointer> pointers = std::exchange(pointers_, {});
+    const uint64_t bytes = std::exchange(placed_bytes_, 0);
+    const bool converts = std::any_of(copies.begin(), copies.end(), [](const Copy& c) { return c.converts; });
+    uint8_t* const memory = (uint8_t*) core::gpu_alloc((size_t) bytes, "Dense weights");
+    void* const staging = converts ? core::gpu_alloc((size_t) kStagingBytes, "Weights being converted") : nullptr;
+    const bool has_memory = memory && (staging || !converts);
+    const bool ok = has_memory && std::all_of(copies.begin(), copies.end(), [&](const Copy& c) {
+        return copy(c, memory + c.to, staging);
     });
     core::gpu_free(staging);
+    if (!ok)
+        core::gpu_free(memory);
     if (!has_memory)
-        throw std::runtime_error("the GPU has no room for the " + std::to_string(bytes_ >> 20) +
-                                 " MiB of dense weights");
+        throw std::runtime_error("the GPU has no room for " + std::to_string(bytes >> 20) + " MiB of dense weights");
     if (!ok)
         throw std::runtime_error("copying the weights to the GPU failed");
-    for (const Pointer& p : pointers_)
-        *p.at = (const uint8_t*) memory_ + p.to;
+    for (const Pointer& p : pointers)
+        *p.at = memory + p.to;
+    blocks_[block] = {memory, bytes};
+}
+
+uint64_t DenseWeights::forget_places() {
     copies_.clear();
     pointers_.clear();
+    return std::exchange(placed_bytes_, 0);
+}
+
+void DenseWeights::release(int64_t block) {
+    const auto it = blocks_.find(block);
+    if (it == blocks_.end())
+        return;
+    core::gpu_free(it->second.memory);
+    blocks_.erase(it);
 }
 
 /// Copies the weights of `c` to `to` on the GPU, through its buffer `staging` if they are converted.
@@ -155,8 +183,8 @@ size_t DenseWeights::get_embedding_bytes() const {
 }
 
 uint64_t DenseWeights::reserve(uint64_t bytes) {
-    const uint64_t at = bytes_;
-    bytes_ += (bytes + kAlign - 1) / kAlign * kAlign;
+    const uint64_t at = placed_bytes_;
+    placed_bytes_ += (bytes + kAlign - 1) / kAlign * kAlign;
     return at;
 }
 

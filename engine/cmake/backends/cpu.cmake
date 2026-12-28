@@ -25,7 +25,7 @@ add_library(strata_spec STATIC src/common/spec/suffix_drafter.cpp
 target_include_directories(strata_spec PUBLIC include)
 # The engine side of the server's line protocol (src/common/serve): no GPU.
 add_library(strata_serve STATIC src/common/serve/protocol.cpp src/common/serve/request.cpp
-  src/common/serve/memory_report.cpp)
+  src/common/serve/memory_report.cpp src/common/serve/split_stages.cpp)
 target_include_directories(strata_serve PUBLIC include)
 target_link_libraries(strata_serve PUBLIC Threads::Threads)
 # The page pool (src/common/state): no GPU, the caller allocates its chunks.
@@ -97,6 +97,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(memory_report_test src/common/serve/memory_report_test.cpp)
   target_link_libraries(memory_report_test PRIVATE strata_serve)
   add_test(NAME memory_report_test COMMAND memory_report_test)
+  add_executable(split_stages_test src/common/serve/split_stages_test.cpp)
+  target_link_libraries(split_stages_test PRIVATE strata_serve)
+  add_test(NAME split_stages_test COMMAND split_stages_test)
   add_executable(chunk_pieces_test src/common/serve/chunk_pieces_test.cpp)
   target_include_directories(chunk_pieces_test PRIVATE include)
   add_test(NAME chunk_pieces_test COMMAND chunk_pieces_test)

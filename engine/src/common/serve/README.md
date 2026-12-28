@@ -13,6 +13,8 @@ The app's side is `app/src/engine/engine.ts`. Headers: `engine/include/strata/co
   through `PagedModel` (`paged_model.hpp`), which also adds the family's facts to the `ready` line's `info`.
   `paged_start.cpp` does the start that comes before it. The pools open empty: the engine says `ready` and fills them
   while it serves, the GPUs' first.
+- `split_stages.hpp`: reads `--layer-split` and `--split-device`, which say what cards share a model's layers.
+  `fill_split_cuts` (`paged_engine.hpp`) then plans the cuts of `--layer-split auto`.
 - `gpu_fatal.hpp`: after a fatal GPU error the device cannot be used again, so the engine prints
   `error: fatal GPU error: <reason>` on standard error and exits at once with code 3. The app's server then unloads the
   model and shows why the engine stopped (`app/src/server/app.ts`).

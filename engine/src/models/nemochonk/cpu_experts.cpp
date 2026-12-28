@@ -1,6 +1,7 @@
 // src/models/nemochonk/cpu_experts.cpp - see include/strata/models/nemochonk/cpu_experts.hpp.
 #include "strata/models/nemochonk/cpu_experts.hpp"
 
+#include "strata/base/gpu/on_device.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 
 #include <algorithm>
@@ -10,13 +11,13 @@
 namespace strata::nemochonk {
 namespace {
 
-constexpr int kSlots = 2;       ///< requests under way at once: a layer waits for its answer before the next layer asks
+constexpr int kSlots = 2;       ///< a card's requests under way: a layer waits for its answer before the next one asks
 constexpr size_t kAtOnce = 8;   ///< the experts whose weights are held at once, at most
 
 }  // namespace
 
-bool CpuExperts::start(const Weights& weights, core::ExpertSource& source, int max_tokens, int device,
-                       std::string& err) {
+bool CpuExperts::start(const Weights& weights, core::ExpertSource& source, int max_tokens,
+                       const std::vector<int>& devices, std::string& err) {
     const Geometry& g = weights.geometry();
     n_expert_ = (int) g.n_expert;
     k_ = (int) g.n_expert_used;
@@ -30,23 +31,30 @@ bool CpuExperts::start(const Weights& weights, core::ExpertSource& source, int m
                                                 e.relu_limit, experts_[l], err))
             return false;
     }
-    if (!box_.init(kSlots, max_tokens, k_, dim_, false, err))
-        return false;
+    for (int device : devices) {
+        const core::OnDevice on(device);
+        auto card = std::make_unique<Card>();
+        if (!card->box.init(kSlots, max_tokens, k_, dim_, false, err))
+            return false;
+        lane_.add(&card->box);
+        cards_.push_back(std::move(card));
+    }
     pool_ = std::make_unique<kernels::cpu::ExpertPool>();
-    lane_.add(&box_);
-    lane_.start([this](const models::LaneRequest& r, models::LaneAnswer& a) { serve(r, a); }, {}, device);
+    lane_.start([this](const models::LaneRequest& r, models::LaneAnswer& a) { serve(r, a); }, {}, devices[0]);
     return true;
 }
 
-void CpuExperts::publish(int layer, const float* x, const int32_t* ids, const float* w, const int32_t* on_gpu,
-                         int n_tok, void* stream) {
-    ++seq_;
-    models::lane_publish(box_.device(seq_), x, (size_t) dim_, ids, nullptr, w, on_gpu, n_expert_, n_tok, k_, dim_,
-                         layer, 0, seq_, stream);
+void CpuExperts::publish(size_t card, int layer, const float* x, const int32_t* ids, const float* w,
+                         const int32_t* on_gpu, int n_tok, void* stream) {
+    Card& c = *cards_[card];
+    ++c.seq;
+    models::lane_publish(c.box.device(c.seq), x, (size_t) dim_, ids, nullptr, w, on_gpu, n_expert_, n_tok, k_, dim_,
+                         layer, 0, c.seq, stream);
 }
 
-void CpuExperts::add_answer(float* out, int n_tok, void* stream) {
-    models::lane_wait_add(box_.device(seq_), seq_, out, (size_t) dim_, n_tok, dim_, stream);
+void CpuExperts::add_answer(size_t card, float* out, int n_tok, void* stream) {
+    const Card& c = *cards_[card];
+    models::lane_wait_add(c.box.device(c.seq), c.seq, out, (size_t) dim_, n_tok, dim_, stream);
 }
 
 void CpuExperts::serve(const models::LaneRequest& r, models::LaneAnswer& answer) {

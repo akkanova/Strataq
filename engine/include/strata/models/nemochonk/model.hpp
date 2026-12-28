@@ -1,5 +1,6 @@
-// include/strata/models/nemochonk/model.hpp - runs Mistral 5 NemoChonk on one GPU: a piece of one conversation's prompt,
-// or a step of a few tokens of several conversations, of which some may be guesses.
+// include/strata/models/nemochonk/model.hpp - runs Mistral 5 NemoChonk on one GPU, or the layers of one card of a layer
+// split: a piece of one conversation's prompt, or a step of a few tokens of several conversations, of which some may be
+// guesses.
 #pragma once
 
 #include "strata/common/kernels/expert_groups.hpp"
@@ -20,7 +21,7 @@ namespace strata::nemochonk {
 /// The most tokens of a step's windows together, whose last ones may be taken back (Window::keep).
 inline constexpr int kWindowTokens = 8;
 
-/// Where one conversation's state is on the GPU, by layer.
+/// Where one conversation's state is on the GPU, by layer (null for another card's).
 struct ConversationState {
     struct Gdp {
         float* state = nullptr;     ///< Geometry::gdp_state_floats
@@ -42,6 +43,7 @@ struct Window {
     bool keep;   ///< whether the recurrent state moves past them; otherwise it stays until Model::keep_tokens
 };
 
+/// The members that use the GPU may be called with any GPU current.
 class Model {
 public:
     Model() = default;
@@ -49,17 +51,29 @@ public:
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
 
-    /// Loads the dense weights of the GGUF model at `path` and of its drafter at `drafter` (empty: none), and makes the
-    /// work buffers for runs of up to `max_tokens` tokens in conversations of up to `context`, all on the current GPU.
-    /// False (and `err`) when it cannot.
-    bool load(const std::string& path, const std::string& drafter, int max_tokens, int64_t context, std::string& err);
+    /// Opens the GGUF model at `path` and its drafter at `drafter` (empty: none).  False (and `err`) when it cannot.
+    bool open(const std::string& path, const std::string& drafter, std::string& err) {
+        return weights_.open(path, drafter, err);
+    }
+    /// Loads the dense weights of layers [lb, le), and makes the work buffers for runs of up to `max_tokens` tokens in
+    /// conversations of up to `context`, all on GPU `device`.  False (and `err`) when it cannot.
+    bool load(int64_t lb, int64_t le, int max_tokens, int64_t context, int device, std::string& err);
+    /// Makes it run layers [lb, le) from now on.  Whether the last layer is among them must not change.  False (and
+    /// `err`), with the layers it had, when the GPU has no room for their dense weights.
+    bool set_layers(int64_t lb, int64_t le, std::string& err);
 
     const Geometry& geometry() const { return weights_.geometry(); }
     const Weights& weights() const { return weights_; }
     uint64_t get_gpu_bytes() const { return weights_.get_gpu_bytes() + buffer_bytes_; }
+    /// Tells whether it runs the drafter, which goes with the last layer.
+    bool runs_drafter() const { return runs_end() && weights_.drafter(); }
 
-    /// Lets the CPU compute the experts that have no address; the model needs it unless all have one.
-    void set_cpu_experts(CpuExperts* experts) { cpu_experts_ = experts; }
+    /// Lets the CPU compute the experts that have no address, as card `card` of `experts`; the model needs it unless
+    /// all have one.
+    void set_cpu_experts(CpuExperts* experts, size_t card) {
+        cpu_experts_ = experts;
+        card_ = card;
+    }
     /// Sets where the GPU reads each routed expert (layer * n_expert + expert, the drafter's layer last) from now on;
     /// null: it cannot.  The drafter goes without the experts that have none.
     bool set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err);
@@ -67,16 +81,25 @@ public:
     /// Runs the `tokens` of `windows`, which follow one another, and stores their K/V cells.  More than kWindowTokens
     /// are one conversation's, with `keep`, and take kernels made for prompts, which round differently.  What a token
     /// gets does not depend on the other windows.
-    void run(const std::vector<Window>& windows, const int32_t* tokens);
+    ///
+    /// In a layer split, the cards run the same tokens one after another through page-locked memory: a card that does
+    /// not start with the first layer takes the residual from `from` (get_hand_off_floats a token), and one that does
+    /// not end with the last writes it to `to` and returns once it is there.  False when the GPU failed at that.
+    /// `from` may be written again only after wait(): the GPU may not have read it when run returns.
+    bool run(const std::vector<Window>& windows, const int32_t* tokens, const float* from = nullptr,
+             float* to = nullptr);
+    int64_t get_hand_off_floats() const { return geometry().streams * geometry().n_embd; }
     /// Moves the recurrent state past the first `n` tokens of the last run's window that started at `row`.
     void keep_tokens(const ConversationState& c, int n, int row = 0);
     /// Gets the scores of every vocabulary token to follow token `token` + i of the last run, for i < `n` (at most
     /// kWindowTokens): rows of Geometry::n_vocab floats on the GPU, valid until the next call.
     const float* compute_logits(int token, int n);
     /// Copies the routed experts of the step's windows to `ids`, [layers][kWindowTokens][n_expert_used] (-1 in the
-    /// layers without experts), once the queued work is done.
+    /// layers without experts; other cards' layers mean nothing), once the queued work is done.
     bool copy_window_routes(std::vector<int32_t>& ids) const;
-    // The drafter (src/models/nemochonk/drafter.cpp), which guesses the tokens after the conversation's next one.
+
+    // The drafter (src/models/nemochonk/drafter.cpp), which guesses the tokens after the conversation's next one, on
+    // the card with the last layer.
 
     /// Lets the drafter read `tokens`, the conversation's tokens `first` .. `first + n - 1`: the last run's from `row`
     /// on.
@@ -108,6 +131,7 @@ private:
         float *decay = nullptr, *beta = nullptr;
     };
     static int count_tokens(const std::vector<Window>& windows) { return windows.back().row + windows.back().n; }
+    bool runs_end() const { return le_ == geometry().n_layers(); }
     /// Gets `in` from the run's token `row` on.
     GdpInputs skip_rows(const GdpInputs& in, int row) const;
     void run_gdp(const std::vector<Window>& windows, size_t layer);
@@ -147,6 +171,8 @@ private:
     void prepare_prompt_products();
 
     Weights weights_;
+    int device_ = 0;
+    int64_t lb_ = 0, le_ = 0;   ///< it runs layers [lb_, le_)
     prefill::Gemm prompt_products_;
     void* stream_ = nullptr;
     int max_tokens_ = 0;
@@ -180,6 +206,7 @@ private:
     std::vector<bool> lacks_experts_;            ///< per layer: an expert has no address
     std::vector<bool> has_prompt_experts_;       ///< per layer: prefill::run_relu_experts takes its experts
     CpuExperts* cpu_experts_ = nullptr;
+    size_t card_ = 0;                            ///< in cpu_experts_
 
     // the drafter's
     float* window_hidden_ = nullptr;             ///< [kWindowTokens][n_embd]: the hidden states of a step's tokens

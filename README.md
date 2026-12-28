@@ -117,8 +117,8 @@ Use [Strata](https://github.com/Niko1221/Strata) for the rest.
 
 - GPU: NVIDIA GeForce RTX 20 to 50 series (CUDA), AMD Radeon or Ryzen AI Max (HIP), on Windows and Linux, with an
 x86-64 CPU.
-- A model can be split across multiple graphics cards provided that they are all AMD or all NVIDIA. Mistral 5 Nano and
-Muse Glimmer run on one card only.
+- A model can be split across multiple graphics cards provided that they are all AMD or all NVIDIA. Muse Glimmer runs
+on one card only.
 - RAM: see rule of thumb below and specific recommendations below. Faster RAM is better, and the less VRAM (graphics memory) you have, the more your RAM speed matters.
 - CPU: the more cores the better. The less VRAM you have, the more your CPU cores can compensate, up to a point; more VRAM generally beats more CPUs.
 - PCIe: x16 is preferred. Unless your VRAM is a substantial fraction of the model size, an x4 link could slow you down a lot. I'd guess you need at least 40% of the main weights to fit in VRAM when you're on a slow link (e.g. Qwen3.8 IQ3_S is 54.8 GB and 40% of that is 22 GB, so you'd want a 24 GB card in order to avoid overloading the slow link).
@@ -320,8 +320,8 @@ Its experts are 4-bit already. The rest is 16-bit, and Strataq turns that into 8
 16-bit weights** is on in the model configuration. Its dense weights then take 4.7 GB of graphics memory and its
 conversations little, so an 8 GB card can run it, but slowly. That PC, limited to 6 GB of graphics memory and 22 GB of
 RAM for the model, wrote 5 to 8 tokens/s without the drafter; with the whole model in graphics memory it wrote about 39
-with it. The other packs on the Get models page are untested, and so are NVIDIA cards. It runs on one graphics card, and
-cannot read pictures yet.
+with it. The other packs on the Get models page are untested, and so are NVIDIA cards. It can share its layers among
+several cards, but so far this was tested only with two and three parts on one card. It cannot read pictures yet.
 
 ### Muse Glimmer 1.5 (preview)
 
