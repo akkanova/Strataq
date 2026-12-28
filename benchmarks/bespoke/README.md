@@ -12,6 +12,7 @@ that Strataq no longer has; they are in the git history.
 
 | Folder | What | Files |
 | --- | --- | ---: |
+| [2026-12-28-mistral-two-gpus](2026-12-28-mistral-two-gpus/) | Two GPUs for Mistral 5 Nano: lent experts or split layers, 28 December 2026 | 4 |
 | [2026-12-28-strataq-strata-llama](2026-12-28-strataq-strata-llama/) | Strataq, Strata and llama.cpp on Mistral 5 Nano, 28 December 2026 | 12 |
 
 ## 2026-11

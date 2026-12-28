@@ -479,7 +479,8 @@ take turns. Lent experts are faster here, so `--layer-split auto` uses them wher
 
 Measured on 28 December with the real model, greedy answers, `--draft-rule speculative --ram-mib 30720
 --vram-reserve-mib 1024 --ssd-pause-mib 0`, each start warmed up with a long text. "Answers" are four of 512 tokens,
-"reading" is a text of 10,456 tokens. Medians and ranges in tok/s:
+"reading" is a text of 10,456 tokens. Medians and ranges in tok/s
+([raw data](../benchmarks/bespoke/2026-12-28-mistral-two-gpus/)):
 
 | | Starts | Answers | Reading |
 | --- | ---: | ---: | ---: |
