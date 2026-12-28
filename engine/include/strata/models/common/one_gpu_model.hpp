@@ -1,6 +1,6 @@
-// include/strata/models/common/one_gpu_model.hpp - what the models that read no pictures have in common as a PagedModel
-// of the paged engine: how they draw tokens, and the parts that they have no use for (TextModel); and what those among
-// them that run on one GPU have (OneGpuModel).
+// include/strata/models/common/one_gpu_model.hpp - what the PagedModels of Mistral 5 Nano and Muse Glimmer share.
+// TextModel draws tokens and fills in the parts of PagedModel that they have no use for.  It refuses pictures; a model
+// that reads them overrides prepare_images.  OneGpuModel adds what a model has that runs on one GPU only.
 #pragma once
 
 #include "strata/base/gpu/runtime.hpp"

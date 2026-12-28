@@ -51,6 +51,11 @@ struct Window {
     bool keep;   ///< whether the recurrent state moves past them; otherwise it stays until Model::keep_tokens
 };
 
+/// The pictures of a run's tokens.  Each token has a pointer to the row of a picture that the run reads instead of the
+/// token's embedding (n_embd floats in RAM, which must stay there until the queued work is done), or a null pointer if
+/// it is no picture's.  Without pictures the whole array may be null.
+using PictureRows = const float* const*;
+
 class Model {
 public:
     Model() = default;
@@ -95,7 +100,7 @@ public:
     /// Runs the `tokens` of `windows`, which follow one another, and stores their K/V cells.  More than kWindowTokens
     /// are one conversation's, with `keep`, and take kernels made for prompts, which round differently.  What a token
     /// gets does not depend on the other windows.
-    void run(const std::vector<Window>& windows, const int32_t* tokens);
+    void run(const std::vector<Window>& windows, const int32_t* tokens, PictureRows pictures = nullptr);
     /// Moves the recurrent state past the first `n` tokens of the last run's window that started at `row`.
     void keep_tokens(const ConversationState& c, int n, int row = 0);
     /// Gets the scores of every vocabulary token to follow token `token` + i of the last run, for i < `n` (at most
@@ -108,7 +113,8 @@ public:
 
     /// Lets the drafter read `tokens`, the conversation's tokens `first` .. `first + n - 1`: the last run's from `row`
     /// on.
-    void note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row = 0);
+    void note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row = 0,
+                     PictureRows pictures = nullptr);
     /// Guesses up to `n` tokens after `token`, which follows the last one noted and is at `first`, into `out`, of the
     /// tokens below `vocabulary`: the likeliest ones, or with `sampling` ones drawn by it, whose distributions
     /// get_draft_lists then has.  Stops after guess i when `keep(i, the likeliest token's probability)` is false,
@@ -132,7 +138,7 @@ public:
     // the steps of run, for the comparison with llama.cpp (layer_compare.cpp)
 
     /// Starts a run: puts the tokens' embeddings into the residual's streams.
-    void embed(const int32_t* tokens, int n);
+    void embed(const int32_t* tokens, int n, PictureRows pictures = nullptr);
     void run_layer(const std::vector<Window>& windows, size_t layer);
     /// Ends a run: normalizes what compute_logits reads.
     void finish(int n);
@@ -152,8 +158,8 @@ private:
     /// Queues the store of the convolution's history after the first `n` tokens of `raw`, a window's that starts at
     /// `row`.
     void commit_history(const ConversationState::Gdp& c, const float* raw, int n, int row);
-    /// Puts the embeddings of `tokens` into `out`, [n][n_embd].
-    void embed_tokens(const int32_t* tokens, int n, float* out);
+    /// Puts the embeddings of `tokens`, or the pictures' rows in their place, into `out`, [n][n_embd].
+    void embed_tokens(const int32_t* tokens, int n, float* out, PictureRows pictures);
     /// The tokens of a run that one cache of an MQA layer holds.
     struct CacheRows {
         MqaCache cache;
@@ -165,7 +171,7 @@ private:
     void run_mqa(const std::vector<CacheRows>& caches, const MqaWeights& w);
     /// Puts what the drafter's layer reads for `n` tokens into joined_: each one's embedding joined with the hidden
     /// state before it, in hidden_.
-    void join(const int32_t* tokens, int n);
+    void join(const int32_t* tokens, int n, PictureRows pictures = nullptr);
     /// Queues a copy of `n` rows of n_embd floats.
     void copy_rows(float* to, const float* from, int n);
     void normalize(float* x, const float* norm, int n);

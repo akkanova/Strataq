@@ -72,6 +72,19 @@ describe('ChatTemplate', () => {
         }
     });
 
+    it("writes one [IMG] for each picture of a Mistral conversation, in the messages' order", () => {
+        const template = new ChatTemplate(readFileSync(
+            new URL('./fixtures/nemochonk/chat_template.jinja', import.meta.url), 'utf8'), 'nemochonk');
+        const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };
+        const text = (t: string) => ({ type: 'text', text: t });
+        const conv = fromOpenAI({ messages: [{ role: 'user', content: [text('One'), image, text('two'), image] },
+            { role: 'assistant', content: 'Seen.' }, { role: 'user', content: [text('And this?'), image] }] },
+        'nemochonk');
+        const prompt = template.render(conv.messages, conv.tools, true, conv.kwargs);
+        expect(prompt).toContain('[INST]One[IMG]two[IMG][/INST]');
+        expect(prompt).toContain('[INST][IMG]And this?[/INST]');   // (a turn's only picture goes first)
+    });
+
     it("renders Muse Glimmer's golden prompts as Python jinja2 did", () => {
         const template = new ChatTemplate(readFileSync(
             new URL('./fixtures/glimmer/chat_template.jinja', import.meta.url), 'utf8'), 'glimmer');

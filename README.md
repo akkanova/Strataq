@@ -320,7 +320,7 @@ Its experts are 4-bit already. The rest is 16-bit, and Strataq turns that into 8
 16-bit weights** is on in the model configuration. Its dense weights then take 4.7 GB of graphics memory and its
 conversations little, so an 8 GB card can run it, but slowly. That PC, limited to 6 GB of graphics memory and 22 GB of
 RAM for the model, wrote 5 to 8 tokens/s without the drafter; with the whole model in graphics memory it wrote about 39
-with it. The other packs on the Get models page are untested. It cannot read pictures yet.
+with it. The other packs on the Get models page are untested.
 
 It runs on one or several graphics cards. With several NVIDIA cards (**GPUs** `0,1` in the model configuration), the
 last one runs the model and the others hold popular experts and compute them for it, so list the fastest card last. A PC
@@ -341,11 +341,17 @@ Use an ISTA-DAS model: `IST-DAS-1.75bpw` (239 GB download), `IST-DAS-2.00bpw` (2
 
 ### For Pictures
 
-- Qwen3.8, Qwen4 and Qwen3.6 read pictures through a separate picture reader. It needs the model's `mmproj-....gguf` file,
-beside the model's files or in the folder above, and the picture reader program (`strata-vision`, which 
-`Build-engine` builds beside the engines).
+- Qwen3.8, Qwen4, Qwen3.6 and Mistral 5 Nano read pictures through a separate picture reader. It needs the model's
+`mmproj-....gguf` file, beside the model's files or in the folder above, and the picture reader program
+(`strata-vision`, which `Build-engine` builds beside the engines).
+- Mistral's picture reader is large. On an RTX 3080 it took 3.9 GB of graphics memory, and 0.4 s for a 1200 x 900
+picture. The model normally fills the card, so the reader then runs on the processor. There it took about 6 s on a
+Ryzen 9 5900XT, and it reads pictures in less detail (at most about 300 picture tokens instead of 1024). To keep it on
+the card, set **Reserve free VRAM** in the model configuration to 4300 MiB (enough on that RTX 3080); the model then has
+less room and may write more slowly. Mistral's pictures were tested with the real picture reader, but only with a
+stand-in for the model itself: how well the real model describes a picture is not tested yet.
 - DeepSeek V4.1 reads pictures itself when its `mmproj-....gguf` file is beside it.
-- Mistral 5 Nano and Muse Glimmer 1.5 cannot read pictures in Strataq yet.
+- Muse Glimmer 1.5 cannot read pictures in Strataq yet.
 
 Picture support is on unless a model configuration sets **Read pictures** to off.
 

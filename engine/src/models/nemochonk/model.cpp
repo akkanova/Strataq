@@ -227,13 +227,13 @@ bool Model::set_expert_places(std::vector<prefill::ExpertPlace> places, std::str
     return false;
 }
 
-void Model::run(const std::vector<Window>& windows, const int32_t* tokens) {
+void Model::run(const std::vector<Window>& windows, const int32_t* tokens, PictureRows pictures) {
     const core::OnDevice on(device_);
     const int n = count_tokens(windows);
     if (previous_)
         receive_streams(n);
     else
-        embed(tokens, n);
+        embed(tokens, n, pictures);
     for (int64_t l = layers_.first; l < layers_.end; ++l)
         run_layer(windows, (size_t) l);
     if (next_) {
@@ -259,17 +259,26 @@ void Model::receive_streams(int n) {
     pending_ = {};
 }
 
-void Model::embed(const int32_t* tokens, int n) {
-    embed_tokens(tokens, n, x_);
+void Model::embed(const int32_t* tokens, int n, PictureRows pictures) {
+    embed_tokens(tokens, n, x_, pictures);
     residual_init(streams_, x_, n, stream_);
     pending_ = {};
 }
 
-void Model::embed_tokens(const int32_t* tokens, int n, float* out) {
+void Model::embed_tokens(const int32_t* tokens, int n, float* out, PictureRows pictures) {
     wait();   // queued work may still read host_embeddings_
     weights_.copy_embeddings(tokens, n, host_embeddings_);
     kernels::iq_embed_rows(weights_.get_embedding_type(), host_embeddings_on_gpu_, weights_.get_embedding_bytes(),
                            row_ids_, n, geometry().n_embd, out, stream_);
+    const size_t N = (size_t) geometry().n_embd;
+    for (int first = 0, end = 0; pictures && first < n; first = end) {
+        end = first + 1;
+        if (!pictures[first])
+            continue;
+        while (end < n && pictures[end] == pictures[end - 1] + N)   // (a picture's rows follow one another)
+            ++end;
+        copy_rows(out + (size_t) first * N, pictures[first], end - first);
+    }
 }
 
 void Model::run_layer(const std::vector<Window>& windows, size_t layer) {

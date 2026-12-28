@@ -16,6 +16,7 @@
 #include "strata/core/gpu_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
 #include "strata/models/common/one_gpu_model.hpp"
+#include "strata/models/common/prompt_images.hpp"
 #include "strata/models/nemochonk/model.hpp"
 
 #include <algorithm>
@@ -536,6 +537,8 @@ public:
         return change_parts(parts, [&](Part& p) { return p.go_back(tokens, err); });
     }
     void forget_drafts(int) override {}   // (its state is in the pages)
+    bool prepare_images(const serve::Command& request, const std::vector<int64_t>& ids,
+                        std::vector<core::ConversationImageKey>& images, std::string& err) override;
 
     // ---- the prompt and the step
 
@@ -586,9 +589,10 @@ private:
     }
     Model& get_last() { return stages_.back(); }
     /// Runs `tokens` through every GPU's layers; `make_windows(stage)` gets their windows there.
-    template <class MakeWindows> void run_stages(const std::vector<int32_t>& tokens, MakeWindows make_windows) {
+    template <class MakeWindows> void run_stages(const std::vector<int32_t>& tokens, MakeWindows make_windows,
+                                                 PictureRows pictures = nullptr) {
         for (size_t s = 0; s < stages_.size(); ++s)
-            stages_[s].run(make_windows(s), tokens.data());
+            stages_[s].run(make_windows(s), tokens.data(), pictures);
     }
     /// Waits for the queued work of every GPU; false (and `err`, which says `when`) when it failed.
     bool wait_all(const char* when, std::string& err) const {
@@ -618,6 +622,9 @@ private:
     std::vector<int32_t> residency_;
     std::vector<float> usage_;
     std::vector<int32_t> routes_;   ///< copy_window_routes' of the last step
+    // prepare_images' of the last request, whose prompt is the one that is read
+    std::vector<float> picture_floats_;
+    std::vector<const float*> picture_rows_;   ///< per token of the prompt, as PictureRows; empty: no pictures
 };
 
 class PagedNemoChonk::RamPlaces {
@@ -647,6 +654,15 @@ private:
     bool ok_ = false;
 };
 
+bool PagedNemoChonk::prepare_images(const serve::Command& request, const std::vector<int64_t>& ids,
+                                    std::vector<core::ConversationImageKey>& images, std::string& err) {
+    picture_rows_.clear();
+    const std::string *const file = request.find("pictures"), *const keys = request.find("img_keys");
+    return !file || models::read_prompt_images(*file, ids, kImageToken, all_.geometry().n_embd,
+                                               keys ? serve::parse_hex_list(*keys) : std::vector<uint64_t>{}, nullptr,
+                                               picture_floats_, picture_rows_, images, err);
+}
+
 bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n,
                                  bool, const PromptControl& control, int64_t& took, std::string& err) {
     Part& last = get_part(parts, stages_.size() - 1);
@@ -663,11 +679,12 @@ bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int6
         }
         const int64_t at = from + took, now = std::min<int64_t>(n - took, o_.prompt_tokens);
         const std::vector<int32_t> tokens(ids.begin() + at, ids.begin() + at + now);
+        const PictureRows pictures = picture_rows_.empty() ? nullptr : &picture_rows_[(size_t) at];
         run_stages(tokens, [&](size_t s) {
             return std::vector<Window>{{&get_part(parts, s).state, at, 0, (int) now, true}};
-        });
+        }, pictures);
         if (facts.has_drafter) {   // (also while it is off, so that it can guess once it is on)
-            get_last().note_tokens(last.state, tokens.data(), (int) now, at);
+            get_last().note_tokens(last.state, tokens.data(), (int) now, at, 0, pictures);
             last.census.count(tokens);
         }
         if (!wait_all("while it read the prompt", err))

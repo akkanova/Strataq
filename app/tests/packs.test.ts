@@ -284,6 +284,11 @@ describe('model configurations', () => {
         expect(await findMistralDrafterFile(model)).toBeUndefined();
         await writeFile(path.join(folder, 'mtp-Z.gguf'), makeGguf(header(8), layer));
         expect(await findMistralDrafterFile(model)).toBe(path.join(folder, 'mtp-Z.gguf'));
+        expect(await findAddon(model, 'nemochonk', 'drafter')).toBe(path.join(folder, 'mtp-Z.gguf'));
+        expect(await findAddon(model, 'nemochonk', 'pictures')).toBeUndefined();
+        await writeFile(path.join(folder, 'mmproj-BF16.gguf'), makeGguf([['general.architecture', 'clip'],
+            ['clip.has_vision_encoder', true], ['clip.vision.projection_dim', 32]], []));
+        expect(await findAddon(model, 'nemochonk', 'pictures')).toBe(path.join(folder, 'mmproj-BF16.gguf'));
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {

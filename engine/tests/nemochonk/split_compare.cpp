@@ -1,6 +1,7 @@
 // tests/nemochonk/split_compare.cpp - checks the NemoChonk engine's layer split: the same tokens through a Model of
 // every layer and through two that share the layers must give scores of the same bits.  Two GPUs read the prompt in
 // steps of a few tokens: for longer pieces cuBLAS picks its kernels by the GPU, and they round differently.
+// Tokens whose embeddings arrive as a picture's rows must give the scores of the tokens themselves.
 // Then the first GPU lends the last one every other expert of its layers (LentExperts), whose outputs are added up in
 // another order: the scores may differ by rounding.
 //
@@ -10,6 +11,7 @@
 // make_synthetic_model's, or a file cut down to a few layers.
 #include "loaded_model.hpp"
 #include "strata/base/gpu/on_device.hpp"
+#include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/core/gpu_defaults.hpp"
 
 #include <algorithm>
@@ -20,7 +22,7 @@ using namespace gpu_test;
 
 namespace {
 
-constexpr int kPrompt = 700, kSteps = 12, kPromptTokens = 512;
+constexpr int kPrompt = 700, kSteps = 12, kPromptTokens = 512, kCells = kPrompt + 2 * kPromptTokens;
 constexpr double kLentLimit = 5e-2;
 
 /// A model on one GPU or two, with one conversation.
@@ -31,13 +33,13 @@ public:
         for (size_t s = 0; s < ranges.size(); ++s) {
             const strata::core::OnDevice on(devices[s]);
             Model& m = models_.emplace_back();
-            if (!m.load(path, "", kPromptTokens, kPrompt + 64, err, ranges[s]))
+            if (!m.load(path, "", kPromptTokens, kCells, err, ranges[s]))
                 return false;
             places_.push_back(load_experts(m.weights(), ranges[s], memory_.emplace_back(), [](auto&&...) {}, err));
             if (!m.set_expert_places(places_[s], err) ||
                 (s > 0 && !models_[s - 1].set_next(m, err)))
                 return false;
-            states_.push_back(make_state(m.geometry(), ranges[s], kPrompt + 64, memory_[s]));
+            states_.push_back(make_state(m.geometry(), ranges[s], kCells, memory_[s]));
         }
         return true;
     }
@@ -71,10 +73,11 @@ public:
     /// Lets the lender compute them.
     bool lend_odd_experts(std::string& err) { return lent_.set_addresses(lent_at_, err); }
     /// Runs `tokens`, which follow `first` others; the first `kept` stay.  Gets the scores after the last `rows`.
-    std::vector<float> run(const std::vector<int32_t>& tokens, int64_t first, int kept, int rows) {
+    std::vector<float> run(const std::vector<int32_t>& tokens, int64_t first, int kept, int rows,
+                           PictureRows pictures = nullptr) {
         const int n = (int) tokens.size();
         for (size_t s = 0; s < models_.size(); ++s)
-            models_[s].run({{&states_[s], first, 0, n, kept == n}}, tokens.data());
+            models_[s].run({{&states_[s], first, 0, n, kept == n}}, tokens.data(), pictures);
         Model& last = models_.back();
         const float* const scores = last.compute_logits(n - rows, rows);
         last.wait();
@@ -83,6 +86,24 @@ public:
         for (size_t s = 0; kept < n && s < models_.size(); ++s)
             models_[s].keep_tokens(states_[s], kept);
         return host;
+    }
+
+    /// Gets the embeddings of `tokens`, a row of n_embd floats each.  (On the null stream, which has the uploads: they
+    /// may still run when they return.)
+    std::vector<float> get_embeddings(const std::vector<int32_t>& tokens) {
+        const Model& m = models_[0];
+        const Weights& w = m.weights();
+        const strata::core::OnDevice on(m.device());
+        const size_t n = tokens.size(), N = (size_t) m.geometry().n_embd;
+        std::vector<uint8_t> raw(n * w.get_embedding_bytes());
+        w.copy_embeddings(tokens.data(), (int) n, raw.data());
+        std::vector<int32_t> row_ids(n);
+        std::iota(row_ids.begin(), row_ids.end(), 0);
+        Uploads memory;
+        float* const rows = memory.add(std::vector<float>(n * N));
+        strata::kernels::iq_embed_rows(w.get_embedding_type(), memory.add(raw), w.get_embedding_bytes(),
+                                       memory.add(row_ids), (int64_t) n, (int64_t) N, rows, nullptr);
+        return download(rows, n * N);
     }
 
 private:
@@ -139,6 +160,22 @@ int main(int argc, char** argv) {
     for (int step = 0; step < kSteps; ++step) {   // one token, or guesses of which some are taken back
         const int n = 1 + step % 4, kept = 1 + step % 2 * (n - 1) / 2;
         check(have_same_bits(n, kept), "a step of " + std::to_string(n) + " tokens, " + std::to_string(kept) + " kept");
+    }
+    for (int n : {piece, 3}) {   // read as a prompt's piece, and as a step
+        const std::vector<int32_t> tokens = make_tokens(n);
+        const std::vector<float> rows = split.get_embeddings(tokens);
+        std::vector<int32_t> with_pictures = tokens;
+        std::vector<const float*> pictures((size_t) n);
+        for (size_t i = 0; i < (size_t) n; ++i)
+            if (i % 7 != 1) {   // (runs of six rows, with a token's own embedding between them)
+                with_pictures[i] = (int32_t) kImageToken;
+                pictures[i] = &rows[i * rows.size() / (size_t) n];
+            }
+        const int scored = std::min(n, kWindowTokens);
+        const std::vector<float> want = whole.run(tokens, at, n, scored);
+        check(same_bits(split.run(with_pictures, at, n, scored, pictures.data()), want),
+              std::to_string(n) + " tokens, most of them a picture's rows");
+        at += n;
     }
     check(split.take_odd_experts(devices[0], err) && split.lend_odd_experts(err), "the first GPU lends experts " + err);
     std::vector<int> sizes = {1, 4};

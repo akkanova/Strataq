@@ -66,10 +66,11 @@ If a change moves or renames CMake source paths and leaves stale Ninja state in 
 
 ### The picture reader
 
-Qwen models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a separate
-CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines (`Build-engine strata-vision`
-builds only it): it downloads llama.cpp's source at the shared pin into `engine/third_party/llama.cpp` with curl and tar,
-builds the readers in revision-specific `engine/build/vision-*` folders and copies them beside the engines.
+Qwen and Mistral models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a
+separate CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines
+(`Build-engine strata-vision` builds only it): it downloads llama.cpp's source at the shared pin into
+`engine/third_party/llama.cpp` with curl and tar, builds the readers in revision-specific `engine/build/vision-*`
+folders and copies them beside the engines.
 By hand, the top of its `CMakeLists.txt` gives the commands (`-DLLAMA_DIR=` names the llama.cpp checkout).
 With `-DSTRATA_VISION_HIP=ON` it is the AMD GPU reader, `strata-vision-hip`; with `-DSTRATA_VISION_CUDA=ON`,
 `strata-vision` reads on an NVIDIA card; otherwise it reads on the CPU. The app looks for it beside the engine

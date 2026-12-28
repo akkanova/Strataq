@@ -15,14 +15,15 @@
 
 namespace strata::nemochonk {
 
-void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row) {
+void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row,
+                        PictureRows pictures) {
     const core::OnDevice on(device_);
     const DrafterWeights& w = *weights_.drafter();
     const size_t N = (size_t) geometry().n_embd;
     const bool is_step = row + n <= kWindowTokens;
     copy_rows(hidden_, c.last_hidden, 1);
     copy_rows(hidden_ + N, is_step ? window_hidden_ + (size_t) row * N : x_, n);
-    join(tokens, n);
+    join(tokens, n, pictures);
     copy_rows(x_, joined_, n);
     normalize(x_, w.layer.mixer.norm, n);
     store_mqa({{c.drafter, first, 0, n}}, w.layer.mqa);
@@ -96,10 +97,10 @@ bool Model::take_draft_routes(std::vector<int32_t>& ids) {
     return ids.empty() || (wait() && core::gpu_copy(ids.data(), draft_routes_, ids.size() * sizeof(int32_t)));
 }
 
-void Model::join(const int32_t* tokens, int n) {
+void Model::join(const int32_t* tokens, int n, PictureRows pictures) {
     const DrafterWeights& w = *weights_.drafter();
     const size_t row = (size_t) geometry().n_embd * sizeof(float);
-    embed_tokens(tokens, n, mixed_);
+    embed_tokens(tokens, n, mixed_, pictures);
     normalize(mixed_, w.embedding_norm, n);
     copy_rows(joined_, hidden_, n);
     normalize(joined_, w.hidden_norm, n);

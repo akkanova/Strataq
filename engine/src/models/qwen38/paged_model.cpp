@@ -1121,8 +1121,9 @@ bool PagedQwen::prepare_images(const strata::serve::Command& request, const std:
     for (const auto& [name, value] : request.args)
         if (name == "img_keys")
             keys = strata::serve::parse_hex_list(value);
-    return strata::models::read_prompt_images(*file, ids, m_.g.n_embd, keys, pending_positions_, image_rows_,
-                                              image_row_ptrs_, images, err);
+    constexpr int64_t kImagePad = 248056;   // <|image_pad|>
+    return strata::models::read_prompt_images(*file, ids, kImagePad, m_.g.n_embd, keys, &pending_positions_,
+                                              image_rows_, image_row_ptrs_, images, err);
 }
 
 bool PagedQwen::activate_images(int session, std::string& err, bool shared) {
