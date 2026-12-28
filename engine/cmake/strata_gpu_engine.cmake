@@ -392,6 +392,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(strata_one_gpu PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_one_gpu PUBLIC strata_engine strata_paged ${_strata_gpu_runtime_target})
 
+  if(STRATA_BUILD_TESTS)
+    add_executable(dense_weights_test src/models/common/dense_weights_test.cpp)
+    target_include_directories(dense_weights_test PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(dense_weights_test PRIVATE strata_one_gpu ${_strata_gpu_runtime_target})
+    add_test(NAME dense_weights_test COMMAND dense_weights_test)
+  endif()
+
   # routed experts without a gate matrix on the CPU
   add_library(strata_relu_expert_cpu STATIC src/common/kernels/cpu/relu_expert.cpp)
   target_link_libraries(strata_relu_expert_cpu PUBLIC strata_kernels_cpu strata_mxfp4_rows)
