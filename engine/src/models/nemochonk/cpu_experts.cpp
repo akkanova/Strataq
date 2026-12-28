@@ -11,7 +11,7 @@
 namespace strata::nemochonk {
 namespace {
 
-constexpr int kSlots = 2;       ///< requests under way at once: a layer waits for its answer before the next layer asks
+constexpr int kSlots = 2;       ///< a card's requests under way: a layer waits for its answer before the next one asks
 constexpr size_t kAtOnce = 8;   ///< the experts whose weights are held at once, at most
 
 }  // namespace
@@ -33,27 +33,28 @@ bool CpuExperts::start(const Weights& weights, core::ExpertSource& source, int m
     }
     for (int device : devices) {
         const core::OnDevice on(device);
-        ports_.push_back(std::make_unique<Port>());
-        if (!ports_.back()->box.init(kSlots, max_tokens, k_, dim_, false, err))
+        auto card = std::make_unique<Card>();
+        if (!card->box.init(kSlots, max_tokens, k_, dim_, false, err))
             return false;
-        lane_.add(&ports_.back()->box);
+        lane_.add(&card->box);
+        cards_.push_back(std::move(card));
     }
     pool_ = std::make_unique<kernels::cpu::ExpertPool>();
-    lane_.start([this](const models::LaneRequest& r, models::LaneAnswer& a) { serve(r, a); }, {}, devices.front());
+    lane_.start([this](const models::LaneRequest& r, models::LaneAnswer& a) { serve(r, a); }, {}, devices[0]);
     return true;
 }
 
-void CpuExperts::publish(size_t stage, int layer, const float* x, const int32_t* ids, const float* w,
+void CpuExperts::publish(size_t card, int layer, const float* x, const int32_t* ids, const float* w,
                          const int32_t* on_gpu, int n_tok, void* stream) {
-    Port& port = *ports_[stage];
-    ++port.seq;
-    models::lane_publish(port.box.device(port.seq), x, (size_t) dim_, ids, nullptr, w, on_gpu, n_expert_, n_tok, k_,
-                         dim_, layer, 0, port.seq, stream);
+    Card& c = *cards_[card];
+    ++c.seq;
+    models::lane_publish(c.box.device(c.seq), x, (size_t) dim_, ids, nullptr, w, on_gpu, n_expert_, n_tok, k_, dim_,
+                         layer, 0, c.seq, stream);
 }
 
-void CpuExperts::add_answer(size_t stage, float* out, int n_tok, void* stream) {
-    const Port& port = *ports_[stage];
-    models::lane_wait_add(port.box.device(port.seq), port.seq, out, (size_t) dim_, n_tok, dim_, stream);
+void CpuExperts::add_answer(size_t card, float* out, int n_tok, void* stream) {
+    const Card& c = *cards_[card];
+    models::lane_wait_add(c.box.device(c.seq), c.seq, out, (size_t) dim_, n_tok, dim_, stream);
 }
 
 void CpuExperts::serve(const models::LaneRequest& r, models::LaneAnswer& answer) {

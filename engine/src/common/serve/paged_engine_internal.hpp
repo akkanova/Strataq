@@ -18,6 +18,7 @@
 #include "strata/common/serve/gpu_fatal.hpp"
 #include "strata/common/serve/memory_report.hpp"
 #include "strata/common/serve/protocol.hpp"
+#include "strata/common/serve/split_stages.hpp"
 #include "strata/common/serve/token_budget.hpp"
 #include "strata/common/settings_list.hpp"
 #include "strata/common/state/pause_file.hpp"
@@ -766,23 +767,6 @@ private:
         std::atomic<int64_t> prompt_tokens{0}, prompt_us{0};
     } totals_;
 };
-
-/// Gets the layers [lb, le) card `k` runs at layer cut `cut` (PagedEngine::get_cut's form) of a model of `n_layers`.
-inline std::pair<int64_t, int64_t> get_card_layers(const std::vector<int64_t>& cut, size_t k, int64_t n_layers) {
-    return {k == 0 ? 0 : cut[k - 1], k < cut.size() ? cut[k] : n_layers};
-}
-
-/// Tells whether `cut` is a layer cut (PagedEngine::get_cut's form) of a model of `n_layers`: first layers that rise,
-/// each of a card after the first.
-inline bool is_layer_cut(const std::vector<int64_t>& cut, int64_t n_layers) {
-    int64_t before = 0;
-    for (const int64_t first : cut) {
-        if (first <= before || first >= n_layers)
-            return false;
-        before = first;
-    }
-    return true;
-}
 
 /// Gets Windows' remaining allocation capacity for get_ram_room, without an automatic reserve.
 inline uint64_t get_commit_room() {

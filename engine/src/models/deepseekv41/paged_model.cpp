@@ -69,7 +69,7 @@ struct ProgramOptions {
     int adapt_swaps = 8;
     float adapt_min_gain = 1.5f;   ///< --adapt-min-gain: the routings a move must gain (choose_expert_swaps)
     float adapt_decay = 0.7f;      ///< --adapt-decay: the routing counts' factor per 4 decode steps
-    std::string layer_split, split_device;  ///< Existing stage bounds and physical devices.
+    strata::serve::SplitOptions split;
     bool drafting = true;          ///< --dspark is not off: the drafter starts switched on (--drafter)
 };
 
@@ -489,77 +489,47 @@ int run_paged_engine(int argc, char** argv) {
     if (const int status = read_model_options(argc, argv, o, x, eos); status >= 0)
         return status;
     o.reserve_mib = settings.vram_reserve_mib;   // (the load's own sizing keeps the engine's reserve free too)
-    if (x.layer_split.empty() && o.gpus.size() > 1)
-        x.layer_split = "auto";
+    if (x.split.layer_split.empty() && o.gpus.size() > 1)
+        x.split.layer_split = "auto";
     if (settings.step.lookahead == 0)   // (no guesses: the drafter is not loaded, as --dspark none)
         o.dspark = false;
     std::string err;
-    std::vector<int> stage_devices = o.gpus;
-    if (!x.layer_split.empty()) {
-        std::vector<int64_t> cuts;
-        if (x.layer_split != "auto" && !strata::serve::parse_i64_list(x.layer_split.c_str(), cuts, err)) {
-            std::fprintf(stderr, "error: %s: --layer-split: %s\n", kProgram.c_str(), err.c_str());
+    if (!x.split.layer_split.empty()) {
+        strata::serve::SplitStages stages;
+        if (err = strata::serve::read_split_stages(x.split, o.gpus, stages); !err.empty()) {
+            std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
             return 2;
         }
-        if (!x.split_device.empty()) {
-            stage_devices = {o.gpus.empty() ? 0 : o.gpus[0]};
-            const std::vector<int> later = parse_ids(x.split_device);
-            stage_devices.insert(stage_devices.end(), later.begin(), later.end());
-        } else if (stage_devices.size() < 2 && !cuts.empty()) {
-            stage_devices = {o.gpus.empty() ? 0 : o.gpus[0]};
-            for (size_t i = 0; i < cuts.size(); ++i)
-                stage_devices.push_back((int) i + 1);
-        }
-        if (stage_devices.size() >= 2) {
-            const std::string refusal = strata::core::get_hop_refusal(stage_devices);
-            if (settings.remote_experts == "on" && !refusal.empty()) {
-                std::fprintf(stderr, "error: %s: --remote-experts on: %s\n", kProgram.c_str(), refusal.c_str());
-                return 2;
-            }
-        } else {
-            int count = 0;
-            cudaGetDeviceCount(&count);
-            stage_devices.clear();
-            for (int i = 0; i < count; ++i)
-                stage_devices.push_back(i);
-        }
-        strata::serve::set_paged_runtime_env(settings, strata::core::get_hop_refusal(stage_devices).empty());
-        if (stage_devices.size() < 2 || (!cuts.empty() && cuts.size() + 1 != stage_devices.size())) {
-            std::fprintf(stderr, "error: %s: the layer split needs one more stage than cuts\n", kProgram.c_str());
+        const std::string refusal = strata::core::get_hop_refusal(stages.devices);
+        if (settings.remote_experts == "on" && !refusal.empty()) {
+            std::fprintf(stderr, "error: %s: --remote-experts on: %s\n", kProgram.c_str(), refusal.c_str());
             return 2;
         }
-        o.gpus = stage_devices;
+        strata::serve::set_paged_runtime_env(settings, refusal.empty());   // (before the runtime starts)
+        int count = 0;
+        cudaGetDeviceCount(&count);
+        if (err = strata::serve::fill_split_devices(stages, count); !err.empty()) {
+            std::fprintf(stderr, "error: %s: %s\n", kProgram.c_str(), err.c_str());
+            return 2;
+        }
+        o.gpus = stages.devices;
         o.tp = 1;
         o.threads = false;
         // Same-GPU stages share an address space; serial windows let cuts move without rebuilding prompt pipelines.
-        if (!strata::core::get_hop_refusal(stage_devices).empty())
+        if (!refusal.empty())
             o.prefill_chunk = 0;
-        o.plan_layers = [&, cuts](const Geometry& g, const std::vector<uint64_t>& blobs,
-                                  std::vector<int64_t>& chosen, std::string& why) {
-            chosen = cuts;
-            if (x.layer_split == "auto") {
-                std::vector<int32_t> ranked_layers;
-                const int64_t n = x.gpu_experts < 0 ? (int64_t) g.nl * g.n_exp : x.gpu_experts;
-                for (int64_t i = 0; i < n; ++i)
-                    ranked_layers.push_back((int32_t) (i % g.nl));
-                chosen = strata::serve::plan_start_split(
-                    stage_devices, settings, settings.get_vram_reserve_bytes(),
-                    get_split_sizes(g, blobs, strata::core::choose_expert_page_bytes(blobs)), std::move(ranked_layers),
-                    kProgram);
-            }
-            int64_t previous = 0;
-            for (int64_t cut : chosen) {
-                if (cut <= previous || cut >= g.nl) {
-                    why = "layer cuts must increase strictly inside the trunk";
-                    return false;
-                }
-                previous = cut;
-            }
-            if (chosen.size() + 1 != stage_devices.size()) {
-                why = "the planner found no cut for these stages";
-                return false;
-            }
-            return true;
+        o.plan_layers = [&, stages](const Geometry& g, const std::vector<uint64_t>& blobs,
+                                    std::vector<int64_t>& chosen, std::string& why) mutable {
+            std::vector<int32_t> ranked_layers;
+            const int64_t n = x.gpu_experts < 0 ? (int64_t) g.nl * g.n_exp : x.gpu_experts;
+            for (int64_t i = 0; i < n; ++i)
+                ranked_layers.push_back((int32_t) (i % g.nl));
+            why = strata::serve::fill_split_cuts(
+                stages, settings, settings.get_vram_reserve_bytes(),
+                get_split_sizes(g, blobs, strata::core::choose_expert_page_bytes(blobs)), std::move(ranked_layers),
+                kProgram);
+            chosen = stages.cuts;
+            return why.empty();
         };
     } else {
         strata::serve::set_paged_runtime_env(settings, false);
@@ -686,7 +656,7 @@ PagedDeepSeek::PagedDeepSeek(Model& m, const Options& o, const ProgramOptions& x
     facts.draft_limits.cumulative = m.get_default_cum();
     facts.draft_limits.cool_after_rejection = true;
     facts.gpu_experts = x.gpu_experts;
-    facts.layer_split = x.layer_split;
+    facts.layer_split = x.split.layer_split;
     facts.adapt_every = x.adapt_every;
     facts.adapt_swaps = x.adapt_swaps;
     facts.adapt_min_gain = x.adapt_min_gain;
@@ -1274,9 +1244,9 @@ int read_model_options(int argc, char** argv, Options& o, ProgramOptions& x, std
         else if (a == "--adapt-decay")
             x.adapt_decay = strata::program::adapt_decay_checked(std::atof(val("--adapt-decay").c_str()));
         else if (a == "--layer-split")
-            x.layer_split = val("--layer-split");
+            x.split.layer_split = val("--layer-split");
         else if (a == "--split-device")
-            x.split_device = val("--split-device");
+            x.split.split_device = val("--split-device");
         else if (a == "--trim-stage-weights") {
             // accepted for older run configs: every split now moves its layers' weights with the cut
         }

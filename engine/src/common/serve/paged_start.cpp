@@ -274,9 +274,13 @@ CardPoolPlan plan_card_pool(const PagedCard& card, const PagedSettings& s, const
     return plan;
 }
 
-std::vector<int64_t> plan_start_split(const std::vector<int>& devices, const PagedSettings& s, uint64_t keep,
-                                      const strata::core::LayerSizes& sizes, std::vector<int32_t> ranked_layers,
-                                      const std::string& program) {
+std::string fill_split_cuts(SplitStages& stages, const PagedSettings& s, uint64_t keep,
+                            const strata::core::LayerSizes& sizes, std::vector<int32_t> ranked_layers,
+                            const std::string& program) {
+    const std::vector<int>& devices = stages.devices;
+    const int64_t n_layers = (int64_t) sizes.expert.size();
+    if (!stages.cuts.empty())
+        return find_cuts_problem(stages.cuts, devices.size(), n_layers);
     std::vector<uint64_t> pools;
     std::vector<double> layer_ms, links;
     for (size_t i = 0; i < devices.size(); ++i) {
@@ -293,7 +297,8 @@ std::vector<int64_t> plan_start_split(const std::vector<int>& devices, const Pag
     const std::string prefix = program + ": layer split auto: ";
     const strata::core::SplitPlan plan = strata::core::plan_layer_split(problem, prefix.c_str());
     strata::core::print_layer_split(plan, problem.ranked_layers.size(), prefix.c_str());
-    return plan.cuts;
+    stages.cuts = plan.cuts;
+    return find_cuts_problem(stages.cuts, devices.size(), n_layers);
 }
 
 strata::core::ChunkMemory get_gpu_chunk_memory(int dev, uint64_t chunk_bytes, bool zeroed) {

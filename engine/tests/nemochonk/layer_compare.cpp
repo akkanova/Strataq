@@ -2,7 +2,9 @@
 // reference_dump.cpp wrote.  Every layer gets llama.cpp's own input, so that one layer's rounding does not spread to
 // the next; then the engine runs on its own, and its scores of the next token are compared.  The layers with experts
 // are compared again with every other expert on the CPU, for a model whose experts take 8 GiB at most (a file cut down
-// to a few layers), as the CPU's need a copy in RAM.
+// to a few layers), as the CPU's need a copy in RAM.  Before that, two and three models on the same GPU share the
+// layers, as the cards of a layer split do, and must give the scores of the one model bit for bit, also after the cuts
+// between them moved.
 //
 //     layer_compare MODEL.gguf TOKENS.txt REFERENCE_DIR [TOKENS_A_RUN]
 //
@@ -12,10 +14,12 @@
 // engine gave most tokens their CPU's values to 3e-7.  A file with BF16 weights adds their conversion to Q8_0, which
 // llama.cpp does not do: up to 1.3e-2 a layer (600 tokens).
 #include "loaded_model.hpp"
+#include "strata/common/serve/split_stages.hpp"
 #include "strata/core/gpu_defaults.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <fstream>
 
 using namespace nemochonk_test;
@@ -62,7 +66,9 @@ public:
         : tokens_(tokens), dir_(std::move(reference)), step_(step) {
         std::string err;
         const auto start = std::chrono::steady_clock::now();
-        if (!model_.load(model, "", step, (int64_t) tokens.size(), err) || !load_experts(err)) {
+        if (!model_.open(model, "", err) ||
+            !model_.load(0, model_.geometry().n_layers(), step, (int64_t) tokens.size(), 0, err) ||
+            !load_experts(err)) {
             std::fprintf(stderr, "error: %s\n", err.c_str());
             std::exit(1);
         }
@@ -126,13 +132,50 @@ public:
         model_.set_cpu_experts(&cpu_, 0, true);
         return cpu_.start(model_.weights(), host_, step_, {0}, err) && model_.set_expert_places(places_, err);
     }
+
+    /// Lets run() share the layers between models, each later one from its entry of `cuts` on.  A call has no fewer
+    /// cuts than the one before.
+    bool split_layers(const std::string& model, const std::vector<int64_t>& cuts, std::string& err) {
+        const size_t floats = (size_t) std::max(step_, kWindowTokens) * (size_t) model_.get_hand_off_floats();
+        for (size_t k = 0; k <= cuts.size(); ++k) {
+            const auto [lb, le] = strata::serve::get_card_layers(cuts, k, get_layers());
+            if (k < split_.size()) {
+                if (!split_[k].set_layers(lb, le, err))
+                    return false;
+                continue;
+            }
+            Model& part = split_.emplace_back();
+            void* on_gpu = nullptr;
+            hand_offs_.push_back((float*) strata::core::gpu_host_alloc_mapped(floats * sizeof(float), &on_gpu));
+            if (!hand_offs_.back() || !part.open(model, "", err) ||
+                !part.load(lb, le, step_, (int64_t) tokens_.size(), 0, err) || !part.set_expert_places(places_, err))
+                return false;
+        }
+        return true;
+    }
     int64_t get_cpu_experts() const { return cpu_.get_computed(); }
+    int64_t get_layers() const { return model_.geometry().n_layers(); }
     bool has_host_copies() const { return expert_bytes_ <= kMostHostBytes; }
 
     /// Runs the tokens `step` at a time (kept after each window when `guesses`) and returns the scores after every
     /// 64th token and the last.
     Floats run(size_t step, bool guesses) {
-        const ConversationState state = make_state();
+        std::vector<Model*> models;
+        for (Model& part : split_)
+            models.push_back(&part);
+        if (models.empty())
+            models.push_back(&model_);
+        std::vector<ConversationState> states;
+        for (size_t k = 0; k < models.size(); ++k)
+            states.push_back(make_state());
+        const auto run_window = [&](size_t at, size_t n, bool keep, const int32_t* tokens) {
+            for (size_t k = 0; k < models.size(); ++k)
+                if (!models[k]->run({{&states[k], (int64_t) at, 0, (int) n, keep}}, tokens, nullptr,
+                                    k > 0 ? hand_offs_[k] : nullptr,
+                                    k + 1 < models.size() ? hand_offs_[k + 1] : nullptr))
+                    check(false, "the hand-off");
+            models.back()->wait();   // (the next window writes the hand-offs again)
+        };
         const size_t vocab = (size_t) model_.geometry().n_vocab;
         Floats scores;
         const auto start = std::chrono::steady_clock::now();
@@ -141,22 +184,23 @@ public:
             if (guesses && at + n < tokens_.size()) {   // a window of which only the first n tokens are kept
                 std::vector<int32_t> window(tokens_.begin() + (ptrdiff_t) at, tokens_.begin() + (ptrdiff_t) (at + n));
                 window.resize((size_t) kWindowTokens, 7);
-                model_.run({{&state, (int64_t) at, 0, kWindowTokens, false}}, window.data());
-                model_.keep_tokens(state, (int) n);
+                run_window(at, (size_t) kWindowTokens, false, window.data());
+                for (size_t k = 0; k < models.size(); ++k)
+                    models[k]->keep_tokens(states[k], (int) n);
             } else {
-                model_.run({{&state, (int64_t) at, 0, (int) n, true}}, &tokens_[at]);
+                run_window(at, n, true, &tokens_[at]);
             }
             for (size_t t = at; t < at + n; ++t)
                 if (t % 64 == 63 || t + 1 == tokens_.size()) {
-                    const float* row = model_.compute_logits((int) (t - at), 1);
-                    model_.wait();
+                    const float* row = models.back()->compute_logits((int) (t - at), 1);
+                    models.back()->wait();
                     const Floats host = download(row, vocab);
                     scores.insert(scores.end(), host.begin(), host.end());
                 }
         }
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        std::printf("%zu tokens, %zu at a time%s: %.0f tokens/s\n", tokens_.size(), step,
-                    guesses ? " with guesses taken back" : "", (double) tokens_.size() / s);
+        std::printf("%zu tokens, %zu at a time%s, by %zu model(s): %.0f tokens/s\n", tokens_.size(), step,
+                    guesses ? " with guesses taken back" : "", models.size(), (double) tokens_.size() / s);
         return scores;
     }
 
@@ -183,7 +227,8 @@ private:
     bool load_experts(std::string& err) {
         host_.n_expert = (size_t) model_.geometry().n_expert;
         host_.layers.resize(model_.weights().get_expert_files().size());
-        places_ = nemochonk_test::load_experts(model_.weights(), {}, memory_, [&](size_t l, auto&& experts) {
+        places_ = nemochonk_test::load_experts(model_.weights(), 0, get_layers(), memory_,
+                                               [&](size_t l, auto&& experts) {
             expert_bytes_ += experts.size();
             if (has_host_copies())
                 host_.layers[l] = std::move(experts);
@@ -194,7 +239,7 @@ private:
     }
 
     ConversationState make_state() {
-        return nemochonk_test::make_state(model_.geometry(), {}, tokens_.size() + kWindowTokens, memory_);
+        return nemochonk_test::make_state(model_.geometry(), 0, get_layers(), tokens_.size() + kWindowTokens, memory_);
     }
 
     /// Gets tokens' streams [n][3][n_embd] from llama.cpp's order [n][n_embd][3].
@@ -219,6 +264,8 @@ private:
 
     Uploads memory_;
     Model model_;
+    std::deque<Model> split_;         ///< split_layers' models
+    std::vector<float*> hand_offs_;   ///< per model of split_: what the one before it gives it
     HostExperts host_;
     CpuExperts cpu_;
     std::vector<ExpertPlace> places_;   ///< of the experts, per layer * n_expert + expert
@@ -244,11 +291,26 @@ int main(int argc, char** argv) {
     strata::core::apply_gpu_defaults();
     Comparison c(argv[1], tokens, argv[3], step);
     c.compare_layers();
-    c.compare_scores(c.run((size_t) step, false), "as a prompt");
-    if (tokens.size() <= 1000) {
-        const Floats scores = c.run(1, false);
+    const Floats prompt = c.run((size_t) step, false);
+    c.compare_scores(prompt, "as a prompt");
+    const bool reads_single = tokens.size() <= 1000;
+    const Floats scores = reads_single ? c.run(1, false) : Floats();
+    if (reads_single) {
         c.compare_scores(scores, "a token at a time");
         check(same_bits(c.run(3, true), scores), "with guesses that are taken back: the same bits");
+    }
+    const int64_t half = c.get_layers() / 2, last = c.get_layers() - 1;
+    for (const std::vector<int64_t>& cuts : {std::vector<int64_t>{half}, {last}, {half - 1, last}, {1, half}}) {
+        std::string err, name = "models that start at layers 0";
+        for (int64_t cut : cuts)
+            name += ", " + std::to_string(cut);
+        if (!c.split_layers(argv[1], cuts, err)) {
+            check(false, (name + ": " + err).c_str());
+            break;
+        }
+        check(same_bits(c.run((size_t) step, false), prompt), (name + ", as a prompt: the same bits").c_str());
+        if (reads_single)
+            check(same_bits(c.run(3, true), scores), (name + ", with guesses taken back: the same bits").c_str());
     }
     if (std::string err; c.has_host_copies()) {
         check(c.leave_odd_experts_to_cpu(err), "the CPU takes the odd experts " + err);

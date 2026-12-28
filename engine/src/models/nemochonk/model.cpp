@@ -35,31 +35,30 @@ Model::~Model() {
     const core::OnDevice on(device_);
     for (void* p : buffers_)
         core::gpu_free(p);
-    for (void* p : std::initializer_list<void*>{host_embeddings_, host_keep_, host_streams_, host_ids_, host_guess_})
+    for (void* p : std::initializer_list<void*>{host_embeddings_, host_keep_, host_ids_, host_guess_})
         core::gpu_host_free(p);
-    core::gpu_event_destroy(sent_);
     core::gpu_event_destroy(routed_);
     if (stream_)
         core::gpu_stream_destroy(stream_);
 }
 
-bool Model::load(const std::string& path, const std::string& drafter, int max_tokens, int64_t context,
-                 std::string& err, LayerRange layers) {
-    device_ = core::gpu_get_device();
-    if (!weights_.load(path, drafter, err, layers))
+bool Model::load(int64_t lb, int64_t le, int max_tokens, int64_t context, int device, std::string& err) {
+    device_ = device;
+    const core::OnDevice on(device_);
+    if (!set_layers(lb, le, err))
         return false;
     const Geometry& g = geometry();
-    layers_ = {layers.first, std::min(layers.end, g.n_layers())};
     const size_t T = (size_t) std::max(max_tokens, kWindowTokens), N = (size_t) g.n_embd,
                  channels = (size_t) g.gdp_conv_channels(), attention = (size_t) (g.n_head * g.head_dim),
                  widest = std::max({(size_t) g.n_ff, (size_t) g.n_ff_exp, attention, 2 * N}),
                  K = (size_t) g.n_expert_used, experts = (g.layers.size() + 1) * (size_t) g.n_expert;
-    // the most entries that native_expert_grouped and run_relu_experts compute at once
+    // the most entries that native_expert_grouped and run_relu_experts compute at once, in any layer, as the layers of
+    // a card may change
     size_t grouped = (size_t) kWindowTokens * K, prompt_grouped = 0;   // (the drafter's too)
     std::vector<kernels::NativeExpertLayout> staged;
     for (size_t l = 0; l < g.layers.size(); ++l) {
-        const bool has_experts = g.layers[l].ff == FeedForward::Moe && layers_.holds((int64_t) l);
         const kernels::NativeExpertLayout& expert = weights_.layers()[l].moe.expert;
+        const bool has_experts = expert.bytes > 0;
         has_prompt_experts_.push_back(has_experts && prefill::has_relu_expert_kernels(expert));
         has_staged_experts_.push_back(has_experts && !has_prompt_experts_[l] &&
                                       prefill::StagedReluExperts::takes(expert));
@@ -112,7 +111,7 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
               add_buffer(groups_.tile, (size_t) kernels::count_most_tiles((int64_t) entries, g.n_expert)) &&
               add_buffer(step_experts_.at, 3 * experts) &&
               add_buffer(window_routes_, g.layers.size() * (size_t) kWindowTokens * K);
-    if (weights_.drafter())
+    if (runs_drafter())
         ok = ok && add_buffer(window_hidden_, (size_t) kWindowTokens * N) && add_buffer(hidden_, (T + 1) * N) &&
              add_buffer(joined_, T * N) &&
              (host_guess_ = (Guess*) core::gpu_host_alloc_mapped(sizeof(Guess), &guess_on_gpu)) &&
@@ -128,12 +127,17 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     find_scratch_ = find;
     attend_scratch_ = attend;
     expert_scratch_ = expert;
-    step_inputs_.resize(g.layers.size());
-    for (size_t l = (size_t) layers_.first; ok && l < (size_t) layers_.end; ++l)
+    step_inputs_.resize(g.layers.size());   // (35 MB for every layer)
+    for (size_t l = 0; ok && l < g.layers.size(); ++l)
         ok = g.layers[l].mixer != Mixer::Gdp || add_inputs(step_inputs_[l], kWindowTokens);
-    // the largest matrix that a prompt's product unpacks, of any layer and the drafter
-    const int64_t largest = std::max({g.gdp_conv_channels() * (g.n_embd + kPadding), g.n_ff * (g.n_embd + kPadding),
-                                      g.n_embd * (g.n_ff + kPadding), g.n_embd * (2 * g.n_embd + kPadding)});
+    int64_t largest = 0;   // matrix that a prompt's product unpacks
+    for (const LayerWeights& l : weights_.layers())
+        for (const Matrix& m : {l.gdp.qkv, l.gdp.out, l.mqa.q, l.mqa.out, l.ff_up, l.ff_down, l.moe.latent_up})
+            largest = std::max(largest, (int64_t) m.n_out * (m.n_in + kPadding));
+    if (runs_drafter()) {
+        const Matrix& join = weights_.drafter()->join;
+        largest = std::max(largest, (int64_t) join.n_out * (join.n_in + kPadding));
+    }
     if (ok && !prompt_products_.init(stream_, largest, err))
         return false;
     std::vector<int32_t> ids(T);
@@ -148,17 +152,17 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
     return true;
 }
 
-bool Model::set_next(Model& next, std::string& err) {
+bool Model::set_layers(int64_t lb, int64_t le, std::string& err) {
     const core::OnDevice on(device_);
-    next_ = &next;
-    next.previous_ = this;
-    void* unused = nullptr;
-    host_streams_ = (float*) core::gpu_host_alloc_mapped(get_stream_bytes(max_tokens_), &unused);
-    sent_ = core::gpu_event_create();
-    if (host_streams_ && sent_)
-        return true;
-    err = "no page-locked memory for the hand-off between the GPUs";
-    return false;
+    if (!wait()) {
+        err = "the GPU failed before its layers changed";
+        return false;
+    }
+    if (!weights_.hold_layers(lb, le, err))
+        return false;
+    lb_ = lb;
+    le_ = le;
+    return true;
 }
 
 template <class T> bool Model::add_buffer(T*& p, size_t count) {
@@ -176,7 +180,7 @@ template <class T> bool Model::add_buffer(T*& p, size_t count) {
 void Model::prepare_prompt_products() {
     const Geometry& g = geometry();
     bool has_gdp = false, has_mqa = false, has_moe = false;
-    for (size_t l = (size_t) layers_.first; l < (size_t) layers_.end; ++l) {
+    for (size_t l = (size_t) lb_; l < (size_t) le_; ++l) {
         const LayerWeights& w = weights_.layers()[l];
         if (g.layers[l].mixer == Mixer::Gdp && !std::exchange(has_gdp, true)) {
             multiply(w.gdp.alpha, x_, wide_, max_tokens_);
@@ -227,36 +231,27 @@ bool Model::set_expert_places(std::vector<prefill::ExpertPlace> places, std::str
     return false;
 }
 
-void Model::run(const std::vector<Window>& windows, const int32_t* tokens, PictureRows pictures) {
+bool Model::run(const std::vector<Window>& windows, const int32_t* tokens, PictureRows pictures, const float* from,
+                float* to) {
     const core::OnDevice on(device_);
     const int n = count_tokens(windows);
-    if (previous_)
-        receive_streams(n);
-    else
+    const size_t bytes = (size_t) n * (size_t) get_hand_off_floats() * sizeof(float);
+    if (lb_ == 0) {
         embed(tokens, n, pictures);
-    for (int64_t l = layers_.first; l < layers_.end; ++l)
-        run_layer(windows, (size_t) l);
-    if (next_) {
-        send_streams(n);
-        return;
+    } else {
+        if (!wait() ||   // (queued work may still read host_keep_)
+            !core::gpu_copy_2d_async(streams_, bytes, from, bytes, bytes, 1, stream_))
+            return false;
+        pending_ = {};
     }
+    for (int64_t l = lb_; l < le_; ++l)
+        run_layer(windows, (size_t) l);
+    if (!runs_end())
+        return core::gpu_copy_2d_async(to, bytes, get_streams(n), bytes, bytes, 1, stream_) && wait();
     finish(n);
-    if (weights_.drafter() && n <= kWindowTokens)
+    if (runs_drafter() && n <= kWindowTokens)
         copy_rows(window_hidden_, x_, n);
-}
-
-void Model::send_streams(int n) {
-    const size_t bytes = get_stream_bytes(n);
-    core::gpu_copy_2d_async(host_streams_, bytes, get_streams(n), bytes, bytes, 1, stream_);
-    core::gpu_event_record(sent_, stream_);
-}
-
-void Model::receive_streams(int n) {
-    const size_t bytes = get_stream_bytes(n);
-    wait();   // the last step's keep_tokens may still read host_keep_
-    core::gpu_stream_wait_event(stream_, previous_->sent_);
-    core::gpu_copy_2d_async(streams_, bytes, previous_->host_streams_, bytes, bytes, 1, stream_);
-    pending_ = {};
+    return true;
 }
 
 void Model::embed(const int32_t* tokens, int n, PictureRows pictures) {
@@ -350,7 +345,7 @@ void Model::run_gdp(const std::vector<Window>& windows, size_t layer) {
 
 void Model::keep_tokens(const ConversationState& c, int n, int row) {
     const core::OnDevice on(device_);
-    for (size_t l = (size_t) layers_.first; l < (size_t) layers_.end; ++l) {
+    for (size_t l = (size_t) lb_; l < (size_t) le_; ++l) {
         if (geometry().layers[l].mixer != Mixer::Gdp)
             continue;
         const GdpInputs in = skip_rows(step_inputs_[l], row);
@@ -440,7 +435,7 @@ void Model::start_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids
             lender->compute(layer, n, nullptr);
     }
     if (needs_cpu(layer, n))
-        cpu_experts_->publish(stage_, (int) layer, latent_, ids, expert_weights_,
+        cpu_experts_->publish(card_, (int) layer, latent_, ids, expert_weights_,
                               get_table(n).on_gpu + layer * (size_t) g.n_expert, n, stream_);
 }
 
@@ -452,7 +447,7 @@ void Model::finish_experts(const MoeWeights& w, size_t layer, int n, const int32
     else
         run_grouped_experts(w, layer, n, ids);
     if (needs_cpu(layer, n))
-        cpu_experts_->add_answer(stage_, mixed_, n, stream_);
+        cpu_experts_->add_answer(card_, mixed_, n, stream_);
     if (LentExperts* const lender = find_lender(layer))
         lender->add_answer(mixed_, n, stream_);
     kernels::rms_norm_weighted(mixed_, w.routed_norm, n, latent, (float) g.rms_eps, stream_);
@@ -544,6 +539,9 @@ void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
     product(m.type, m.rows, x_q8_, y, m.n_in, m.n_out, n, stream_);
 }
 
-bool Model::wait() const { return core::gpu_stream_synchronize(stream_); }
+bool Model::wait() const {
+    const core::OnDevice on(device_);
+    return core::gpu_stream_synchronize(stream_);
+}
 
 }  // namespace strata::nemochonk

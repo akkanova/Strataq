@@ -470,6 +470,34 @@ most layers the 3080 sets the pace, most of all with its dense weights. In about
 which reads each missing expert from RAM (0.12 ms). **This PC's RAM runs at 2133 MT/s though its modules are made for
 3200**: their profile (XMP) is off in the BIOS. What it would bring was not measured.
 
+### Lent experts or split layers
+
+There are two ways to use the second card. With **lent experts**, the 3080 runs every layer, and the 3060 computes the
+popular experts that it holds at the same time. With **split layers**, each card runs a part of the layers, and they
+take turns. Lent experts are faster here, so `--layer-split auto` uses them where the cards can (`take_lenders`).
+`--remote-experts off` splits the layers instead.
+
+Measured on 28 December with the real model, greedy answers, `--draft-rule speculative --ram-mib 30720
+--vram-reserve-mib 1024 --ssd-pause-mib 0`, each start warmed up with a long text. "Answers" are four of 512 tokens,
+"reading" is a text of 10,456 tokens. Medians and ranges in tok/s:
+
+| | Starts | Answers | Reading |
+| --- | ---: | ---: | ---: |
+| Lent experts, 373080ea2 | 3 | 84.0 (78.5-84.1) | 1,190 (1,177-1,212) |
+| Lent experts, now | 3 | 85.5 (84.2-86.2) | 1,211 (1,210-1,213) |
+| Split layers, 373080ea2 (8 layers on the 3060) | 3 | 68.3 (66.8-68.7) | 987 (925-990) |
+| Split layers, now (8 layers) | 2 | 67.7 (66.6-68.9) | 984 (979-989) |
+| Split layers, with the other engines' planner (14 layers) | 1 | 54.1 | 540 |
+| `--layer-split 9`, 373080ea2 | 1 | 70.2 | 998 |
+| `--layer-split 9`, now | 1 | 70.8 | 1,006 |
+
+- **How the layers are split changed, not how fast that is.** "Now" is qwertie's layer split, whose cut can move while
+  the engine runs. It replaced the one of 373080ea2.
+- **Where to cut.** The planner that Qwen and DeepSeek use gave the 3060 14 layers, more than it can hold every expert
+  of. So this model fills the cards in order instead: each card but the last gets as many layers as it can hold every
+  expert of (`LayerSizes::fills_cards_in_order`). Nobody measured that rule with Qwen or DeepSeek, but Qwen3.8 was also
+  faster with 8 or 10 layers on the 3060 than with more (above).
+
 ### A stand-in of random weights
 
 **These numbers are not the real model's.** They were measured with a stand-in of random weights, which
@@ -494,9 +522,9 @@ Where the time went, and what changed:
 - **Missing experts in an answer.** The GPU stopped to read them over PCIe. But this model's routed experts take their
   input from before the layer's mixer, so the CPU now computes them while the GPU runs the mixer and the shared expert.
 - **The second card.** With the layers split, the cards wait for each other: with layers 0-8 on the 3060
-  (`--layer-split 9`), a step takes 15.9 ms. With `--layer-split auto` the 3080 runs every layer, and the 3060 computes
-  the popular experts it holds (`LentExperts`) at the same time: 13.9 ms. Only 3 KB a token go over its slow link for each
-  layer. Qwen and DeepSeek lend experts too, but theirs do not follow the use
+  (`--layer-split 9`), a step took 15.9 ms (commit dd6ecb895). With `--layer-split auto` the 3080 runs every layer,
+  and the 3060 computes the popular experts it holds (`LentExperts`) at the same time: 13.9 ms. Only 3 KB a token go
+  over its slow link for each layer. Qwen and DeepSeek lend experts too, but theirs do not follow the use
   (`PagedModelFacts::adapts_lent_experts`): nobody has measured that.
 - **Learning the popular experts.** A prompt's experts now count like an answer's, and the pools take in up to 64
   experts a round instead of 8 (`choose_adaption`). How fast the counts fade was chosen anew with the real model.

@@ -9,9 +9,10 @@ Layer 2: code that several model families share. Headers: `engine/include/strata
   from its own residency table, and posts the rest to a mailbox in mapped host memory (`LaneMailbox`). A service
   thread (`CpuExpertLane`) computes them and sums each token's rows; the GPU waits only where it adds that sum to
   its own. `cpu_lane_test.cpp` runs it end to end without a model.
-- `dense_weights.hpp`, `row_sampler.hpp` and `one_gpu_model.hpp`: what a text engine needs besides its model's own
-  steps: loading the weights that every token uses, drawing a step's tokens, and the parts of `PagedModel` that it has
-  no use for.  `strata-glimmer` (on one GPU) and `strata-nemochonk` use them.
+- `dense_weights.hpp`, `row_sampler.hpp` and `one_gpu_model.hpp`: what a simple engine needs besides its model's own
+  steps: loading the weights that every token uses (by layer, for a layer split), drawing a step's tokens, and the parts
+  of `PagedModel` that it has no use for. `strata-nemochonk` uses `TextModel`; `strata-glimmer` uses `OneGpuModel`,
+  which also leaves out the layer split.
 - `prompt_images.hpp`: reads the file in which the picture reader's rows arrive, and finds each row's place in the
   prompt. The Qwen models and Mistral 5 Nano use it.
 - `kernels/attend_cells.cuh`: the attention of Mistral 5 Nano and Muse Glimmer, whose query heads share one or two key

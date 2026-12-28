@@ -12,6 +12,7 @@
 #include "loaded_model.hpp"
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
+#include "strata/common/serve/split_stages.hpp"
 #include "strata/core/gpu_defaults.hpp"
 
 #include <algorithm>
@@ -28,19 +29,30 @@ constexpr double kLentLimit = 5e-2;
 /// A model on one GPU or two, with one conversation.
 class Stages {
 public:
-    bool load(const std::string& path, const std::vector<LayerRange>& ranges, const std::vector<int>& devices,
+    /// `cuts`: the first layer of each model after the first.
+    bool load(const std::string& path, const std::vector<int64_t>& cuts, const std::vector<int>& devices,
               std::string& err) {
-        for (size_t s = 0; s < ranges.size(); ++s) {
+        for (size_t s = 0; s < devices.size(); ++s) {
             const strata::core::OnDevice on(devices[s]);
             Model& m = models_.emplace_back();
-            if (!m.load(path, "", kPromptTokens, kCells, err, ranges[s]))
+            if (!m.open(path, "", err))
                 return false;
-            places_.push_back(load_experts(m.weights(), ranges[s], memory_.emplace_back(), [](auto&&...) {}, err));
-            if (!m.set_expert_places(places_[s], err) ||
-                (s > 0 && !models_[s - 1].set_next(m, err)))
+            const auto [lb, le] = strata::serve::get_card_layers(cuts, s, m.geometry().n_layers());
+            if (!m.load(lb, le, kPromptTokens, kCells, devices[s], err))
                 return false;
-            states_.push_back(make_state(m.geometry(), ranges[s], kCells, memory_[s]));
+            places_.push_back(load_experts(m.weights(), lb, le, memory_.emplace_back(), [](auto&&...) {}, err));
+            if (!m.set_expert_places(places_[s], err))
+                return false;
+            states_.push_back(make_state(m.geometry(), lb, le, kCells, memory_[s]));
+            void* on_gpu = nullptr;
+            hand_offs_.push_back((float*) strata::core::gpu_host_alloc_mapped(
+                (size_t) (kPromptTokens * m.get_hand_off_floats()) * sizeof(float), &on_gpu));
+            if (!hand_offs_[s]) {
+                err = "the RAM has no room for a hand-off";
+                return false;
+            }
         }
+        last_first_ = cuts.empty() ? 0 : cuts.back();
         return true;
     }
     /// Takes the odd experts from the last model, for lend_odd_experts to give back.
@@ -50,12 +62,11 @@ public:
         for (const LayerWeights& w : last.weights().layers())
             layouts.push_back(w.moe.expert);
         const size_t n_expert = (size_t) last.geometry().n_expert;
-        const LayerRange range = last.layers();
         std::vector<ExpertPlace> own = places_.back(), lent;
         {
             const strata::core::OnDevice on(lender);
-            lent = lender == last.device() ? own : load_experts(last.weights(), range, memory_.emplace_back(),
-                                                                [](auto&&...) {}, err);
+            lent = lender == last.device() ? own : load_experts(last.weights(), last_first_, last.geometry().n_layers(),
+                                                                memory_.emplace_back(), [](auto&&...) {}, err);
         }
         std::vector<uint8_t> is_lent;
         for (size_t i = 0; i < own.size(); ++i) {
@@ -77,7 +88,9 @@ public:
                            PictureRows pictures = nullptr) {
         const int n = (int) tokens.size();
         for (size_t s = 0; s < models_.size(); ++s)
-            models_[s].run({{&states_[s], first, 0, n, kept == n}}, tokens.data(), pictures);
+            if (!models_[s].run({{&states_[s], first, 0, n, kept == n}}, tokens.data(), pictures,
+                                s > 0 ? hand_offs_[s - 1] : nullptr, hand_offs_[s]))
+                check(false, "the hand-off");
         Model& last = models_.back();
         const float* const scores = last.compute_logits(n - rows, rows);
         last.wait();
@@ -113,6 +126,8 @@ private:
     std::vector<const uint8_t*> lent_at_;
     std::deque<Model> models_;
     std::vector<ConversationState> states_;
+    std::vector<float*> hand_offs_;   ///< from each model to the next
+    int64_t last_first_ = 0;          ///< the last model's first layer
 };
 
 }  // namespace
@@ -129,7 +144,7 @@ int main(int argc, char** argv) {
     strata::core::apply_gpu_defaults();
     Stages whole, split;
     std::string err;
-    if (!whole.load(argv[1], {{}}, {devices[1]}, err) || !split.load(argv[1], {{0, cut}, {cut}}, devices, err)) {
+    if (!whole.load(argv[1], {}, {devices[1]}, err) || !split.load(argv[1], {cut}, devices, err)) {
         std::fprintf(stderr, "error: %s\n", err.c_str());
         return 1;
     }

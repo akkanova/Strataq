@@ -1053,10 +1053,7 @@ bool PagedQwen::can_run_layers(int64_t lb, int64_t le) const {
 }
 
 strata::core::RegionSpan PagedQwen::get_gpu_span(const PagedCard& card) const {
-    strata::core::RegionSpan span;
-    span.first = 1;
-    span.ranges.push_back({0, 0, card.experts.pool().layout().regions[0].unit_bytes});
-    return span;
+    return strata::core::get_packed_span(0, card.experts.pool().layout().regions[0].unit_bytes, 1);
 }
 
 strata::core::RegionSpan PagedQwen::get_ram_span(int64_t lb, int64_t le) const {
@@ -1064,11 +1061,8 @@ strata::core::RegionSpan PagedQwen::get_ram_span(int64_t lb, int64_t le) const {
     const int64_t interval = std::max<int64_t>(g.qsa_interval, 1), q0 = lb / interval, q1 = le / interval;
     const uint64_t layer = ram_.pages().pool().layout().regions[0].unit_bytes / (uint64_t) g.n_gdn_layers();
     constexpr size_t fixed = 1;
-    strata::core::RegionSpan span;
-    span.first = fixed + (size_t) q0;
-    span.count = le == g.n_layers ? SIZE_MAX : (size_t) (q1 - q0);
-    span.ranges.push_back({0, (uint64_t) (lb - q0) * layer, (uint64_t) (le - q1 - (lb - q0)) * layer});
-    return span;
+    return strata::core::get_packed_span((uint64_t) (lb - q0) * layer, (uint64_t) (le - q1 - (lb - q0)) * layer,
+                                         fixed + (size_t) q0, le == g.n_layers ? SIZE_MAX : (size_t) (q1 - q0));
 }
 
 bool PagedQwen::attach_hop(PagedCard& card, std::string& err) {

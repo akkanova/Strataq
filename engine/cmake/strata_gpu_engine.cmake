@@ -431,8 +431,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       add_test(NAME nemochonk_${_t} COMMAND nemochonk_${_t})
     endforeach()
   endif()
-  add_library(strata_nemochonk STATIC src/models/nemochonk/cpu_experts.cpp src/models/nemochonk/drafter.cpp
-              src/models/nemochonk/lent_experts.cpp src/models/nemochonk/model.cpp
+  add_library(strata_nemochonk STATIC src/models/nemochonk/conversation_state.cpp src/models/nemochonk/cpu_experts.cpp
+              src/models/nemochonk/drafter.cpp src/models/nemochonk/lent_experts.cpp src/models/nemochonk/model.cpp
               src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_one_gpu
@@ -441,6 +441,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   strata_utf8_manifest(strata-nemochonk)
   target_link_libraries(strata-nemochonk PRIVATE strata_nemochonk)
   if(STRATA_BUILD_TESTS)
+    # a conversation's state on the cards of a layer split; needs no GPU, but pool_copy is only in the GPU builds
+    add_executable(nemochonk_conversation_state_test src/models/nemochonk/conversation_state_test.cpp
+                   src/models/nemochonk/conversation_state.cpp)
+    target_link_libraries(nemochonk_conversation_state_test PRIVATE strata_engine)
+    add_test(NAME nemochonk_conversation_state_test COMMAND nemochonk_conversation_state_test)
     # each layer against llama.cpp's values; needs a model and a reference, so no ctest
     add_executable(nemochonk_layer_compare tests/nemochonk/layer_compare.cpp)
     target_include_directories(nemochonk_layer_compare PRIVATE ${_strata_gpu_include_directories})

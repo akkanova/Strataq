@@ -117,8 +117,8 @@ Use [Strata](https://github.com/Niko1221/Strata) for the rest.
 
 - GPU: NVIDIA GeForce RTX 20 to 50 series (CUDA), AMD Radeon or Ryzen AI Max (HIP), on Windows and Linux, with an
 x86-64 CPU.
-- A model can be split across multiple graphics cards provided that they are all AMD or all NVIDIA. Mistral 5 Nano and
-Muse Glimmer run on one card only.
+- A model can be split across multiple graphics cards provided that they are all AMD or all NVIDIA. Muse Glimmer runs
+on one card only.
 - RAM: see rule of thumb below and specific recommendations below. Faster RAM is better, and the less VRAM (graphics memory) you have, the more your RAM speed matters.
 - CPU: the more cores the better. The less VRAM you have, the more your CPU cores can compensate, up to a point; more VRAM generally beats more CPUs.
 - PCIe: x16 is preferred. Unless your VRAM is a substantial fraction of the model size, an x4 link could slow you down a lot. I'd guess you need at least 40% of the main weights to fit in VRAM when you're on a slow link (e.g. Qwen3.8 IQ3_S is 54.8 GB and 40% of that is 22 GB, so you'd want a 24 GB card in order to avoid overloading the slow link).
@@ -326,6 +326,7 @@ It runs on one or several graphics cards. With several NVIDIA cards (**GPUs** `0
 last one runs the model and the others hold popular experts and compute them for it, so list the fastest card last. A PC
 with an RTX 3060 (12 GB), an RTX 3080 (20 GB) and 46 GB of RAM wrote 61 to 82 tokens/s with the drafter:
 [ENGINE_NOTES_RTX_3000.md](docs/ENGINE_NOTES_RTX_3000.md#mistral-5-nano-on-that-pc-27-and-28-december-2026).
+Several AMD cards share the model's layers instead. So far that was tested only with two and three parts on one card.
 
 ### Muse Glimmer 1.5 (preview)
 

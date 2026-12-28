@@ -27,7 +27,7 @@ public:
     void set_draft_rule(kernels::DraftRule) override {}   // (a guess stays when the sampler picks the same token)
 
     bool attach_hop(serve::PagedCard&, std::string& err) override {
-        err = "this engine does not lend experts between GPUs";
+        err = "this engine's cards compute only their own layers' experts";
         return false;
     }
     void set_hop_holders(const int32_t*) override {}
