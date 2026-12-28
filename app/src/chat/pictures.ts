@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
+import { type ModelFamily } from '../base/model-configs.ts';
 import { type Conversation } from './messages.ts';
 
 /** A picture format Strataq reads. Others (SVG, HEIC, JPEG 2000, ...) are refused before any decoder sees them, so
@@ -40,8 +41,9 @@ export const MAX_PICTURE_BYTES = 32 << 20;
  *  engine's limit. Pictures that reach the picture reader as they are get only its decoder's limits. */
 const MAX_PICTURE_PIXELS = 64 << 20;
 
-/** Stands for a quoted placeholder while a prompt is rendered: a code point that Unicode keeps out of texts. */
-const QUOTE_MARK = '\uFDD0';
+/** Stands for a quoted placeholder while a prompt is rendered: two code points that Unicode keeps out of texts, in an
+ *  order that a file which lists such code points does not have. */
+const QUOTE_MARK = '\uFDD1\uFDD0';
 
 /** Seconds to wait for the server of a picture URL. */
 const DOWNLOAD_TIMEOUT_S = 60;
@@ -112,9 +114,15 @@ export async function getRgbPicture(bytes: Buffer, getSize: (width: number, heig
     });
 }
 
-/** Gets the prompt that `render` makes of a conversation, and its tokens. `placeholder` is the text that the chat
- *  template writes for a picture, if messages could quote it (Mistral's `[IMG]`). Where they do, the prompt gets the
- *  tokens of that text, so that the placeholder's own token always stands for a picture. */
+/** The text that a family's chat template writes in place of a picture, which its tokenizer reads as one token. A
+ *  family that reads no pictures has none. */
+export const PICTURE_PLACEHOLDERS: Readonly<Partial<Record<ModelFamily, string>>> = {
+    qwen: '<|image_pad|>', deepseek41: '<｜deepseek_image｜>', nemochonk: '[IMG]',
+};
+
+/** Gets the prompt that `render` makes of a conversation, and its tokens. Where the conversation quotes `placeholder`
+ *  (its family's in PICTURE_PLACEHOLDERS), the prompt gets tokens that spell it out, so that the placeholder's own
+ *  token always stands for a picture. */
 export function encodePrompt(conversation: Conversation, placeholder: string | undefined,
     render: (conversation: Conversation) => string, encode: (text: string, parseSpecial?: boolean) => number[])
     : { text: string; tokens: number[] } {
@@ -123,24 +131,19 @@ export function encodePrompt(conversation: Conversation, placeholder: string | u
         return { text, tokens: encode(text, true) };
     }
     const parts = render(replaceInTexts(conversation, placeholder, QUOTE_MARK) as Conversation).split(QUOTE_MARK);
-    const quote = encode(placeholder);
     return { text: parts.join(placeholder),
-        tokens: parts.flatMap((part, i) => [...i > 0 ? quote : [], ...encode(part, true)]) };
+        tokens: parts.flatMap((part, i) => [...i > 0 ? encode(placeholder) : [], ...encode(part, true)]) };
 }
 
 /** Gets the prompt's tokens with each picture's placeholder token `pad` repeated to fill the positions the picture
- *  takes (`counts`, in prompt order), and where each picture's run starts. With `marker`, only a `pad` right after
- *  `marker.after` is a placeholder (Qwen's templates write `<|vision_start|><|image_pad|>`), and any other `pad`
- *  becomes the tokens of its text (`marker.literal`), since it came from a message that quotes it. `end` follows each
- *  run, if given. Throws a RangeError if the prompt does not hold one placeholder for each picture. */
-export function expandPictureTokens(ids: readonly number[], pad: number, counts: readonly number[],
-    marker?: { after: number; literal: readonly number[] }, end?: number): { ids: number[]; starts: number[] } {
+ *  takes (`counts`, in prompt order), and where each picture's run starts. `end` follows each run, if given. Throws a
+ *  RangeError if the prompt does not hold one placeholder for each picture. */
+export function expandPictureTokens(ids: readonly number[], pad: number, counts: readonly number[], end?: number)
+    : { ids: number[]; starts: number[] } {
     const out: number[] = [], starts: number[] = [];
-    ids.forEach((id, i) => {
+    ids.forEach(id => {
         if (id !== pad) {
             out.push(id);
-        } else if (marker && ids[i - 1] !== marker.after) {
-            out.push(...marker.literal);
         } else {
             if (starts.length === counts.length)
                 throw new RangeError('The prompt and its pictures do not match.');

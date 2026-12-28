@@ -8,7 +8,7 @@ import { type ToolActivity } from '../base/mcp-types.ts';
 import { getFamily, setArg, type ModelFamily, type ModelConfigEntry } from '../base/model-configs.ts';
 import { type ChatMessage, type ContentPart, type Conversation } from '../chat/messages.ts';
 import { getToolSyntax, OutputParser, type OutputEvent, type ToolSyntax } from '../chat/output-parser.ts';
-import { encodePrompt, readPicture } from '../chat/pictures.ts';
+import { encodePrompt, PICTURE_PLACEHOLDERS, readPicture } from '../chat/pictures.ts';
 import { findTurnOpeners, getRestorePointKeys, type TurnOpeners } from '../chat/restore-points.ts';
 import { ChatTemplate } from '../chat/template.ts';
 import { Detokenizer, Tokenizer } from '../chat/tokenizer.ts';
@@ -103,7 +103,7 @@ export class LoadedModel {
 
     /** Renders a conversation into the prompt the model reads, and gets its tokens. */
     makePrompt(conversation: Conversation): { text: string; tokens: number[] } {
-        return encodePrompt(conversation, QUOTABLE_PLACEHOLDERS[this.family],
+        return encodePrompt(conversation, PICTURE_PLACEHOLDERS[this.family],
             c => this.template.render(c.messages, c.tools, true, c.kwargs),
             (text, parseSpecial) => this.tokenizer.encode(text, parseSpecial));
     }
@@ -251,10 +251,6 @@ const END_TEXTS: Readonly<Record<ModelFamily, readonly string[]>> = {
     qwen: ['<|im_end|>', '<|endoftext|>'], deepseek41: ['<｜end▁of▁sentence｜>'], nemochonk: ['</s>'],
     glimmer: ['<|eot|>', '<|end_of_text|>'],
 };
-
-/** What a family's chat template writes for a picture, where nothing beside it tells it from a message that quotes it
- *  (as Qwen's `<|vision_start|>` does). DeepSeek's template refuses a message that quotes its own. */
-const QUOTABLE_PLACEHOLDERS: Readonly<Partial<Record<ModelFamily, string>>> = { nemochonk: '[IMG]' };
 
 /** Tokens kept free at the end of the context (the engine needs a few for its own bookkeeping). */
 const CONTEXT_SLACK = 8;

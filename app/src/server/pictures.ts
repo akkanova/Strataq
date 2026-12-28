@@ -11,7 +11,7 @@ import path from 'node:path';
 
 import {
     expandPictureTokens, fitDeepSeekSize, formatDeepSeekPictureFile, getDeepSeekSpanLength, getReaderPicture,
-    getRgbPicture, type DeepSeekPictureShape, type RgbPicture,
+    getRgbPicture, PICTURE_PLACEHOLDERS, type DeepSeekPictureShape, type RgbPicture,
 } from '../chat/pictures.ts';
 import { type Tokenizer } from '../chat/tokenizer.ts';
 import { type PictureSetup } from '../engine/launch.ts';
@@ -40,8 +40,8 @@ export interface PictureRequest {
 
 /** Starts reading a loaded model's pictures as `setup` says, with the model's tokenizer; a picture reader appends
  *  its log to `logFile`. Throws, saying why, if the model cannot read pictures. */
-export async function startPictures(setup: PictureSetup, tokenizer: Pick<Tokenizer, 'findId' | 'encode'>,
-    logFile: string): Promise<PictureInput> {
+export async function startPictures(setup: PictureSetup, tokenizer: Pick<Tokenizer, 'findId'>, logFile: string)
+    : Promise<PictureInput> {
     if ('off' in setup)
         throw new Error(setup.off);
     if ('readers' in setup) {
@@ -64,23 +64,20 @@ export async function startPictures(setup: PictureSetup, tokenizer: Pick<Tokeniz
 interface PictureTokens {
     /** The placeholder that the chat template writes, which the prompt has once for each of the picture's rows. */
     pad: number;
-    /** Which placeholders are pictures', if the prompt shows it (expandPictureTokens). */
-    marker?: { after: number; literal: readonly number[] };
     /** The token after a picture's run, if the chat template leaves it out. */
     end?: number;
 }
 
 /** Finds Qwen's or Mistral's picture tokens. Mistral's reader puts the embedding of [IMG_BREAK] after each line of a
  *  picture itself, so the prompt has [IMG] there too. */
-function findPictureTokens(tokenizer: Pick<Tokenizer, 'findId' | 'encode'>): PictureTokens {
-    const [pad, start, image, end] = ['<|image_pad|>', '<|vision_start|>', '[IMG]', '[IMG_END]']
+function findPictureTokens(tokenizer: Pick<Tokenizer, 'findId'>): PictureTokens {
+    const [qwen, mistral, end] = [PICTURE_PLACEHOLDERS.qwen!, PICTURE_PLACEHOLDERS.nemochonk!, '[IMG_END]']
         .map(t => tokenizer.findId(t));
-    if (pad !== undefined && start !== undefined)
-        return { pad, marker: { after: start, literal: tokenizer.encode('<|image_pad|>') } };
-    if (image !== undefined && end !== undefined)
-        return { pad: image, end };
-    throw new Error('The tokenizer has no picture tokens (<|image_pad|> and <|vision_start|>, or [IMG] and '
-        + '[IMG_END]).');
+    if (qwen !== undefined)
+        return { pad: qwen };
+    if (mistral !== undefined && end !== undefined)
+        return { pad: mistral, end };
+    throw new Error('The tokenizer has no picture tokens (<|image_pad|>, or [IMG] and [IMG_END]).');
 }
 
 /** Reads a Qwen or Mistral model's pictures with the picture reader, which starts with the first picture (so that a
@@ -110,9 +107,9 @@ class ReaderPictures implements PictureInput<EncodedPicture> {
     }
 
     async build(ids: readonly number[], pictures: readonly EncodedPicture[]) {
-        const { pad, marker, end } = this.tokens;
+        const { pad, end } = this.tokens;
         return {
-            ids: expandPictureTokens(ids, pad, pictures.map(p => p.tokens), marker, end).ids,
+            ids: expandPictureTokens(ids, pad, pictures.map(p => p.tokens), end).ids,
             file: await writeRequestFile(this.folder, '.sve', pictures.map(p => p.record)),
             keys: { img_keys: pictures.map(p => p.key).join(',') },
         };
