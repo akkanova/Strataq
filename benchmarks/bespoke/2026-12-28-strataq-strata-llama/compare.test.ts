@@ -1,7 +1,7 @@
 /** Tests the comparison's client and summary against a small server; no model runs.
  *      node --experimental-transform-types --test compare.test.ts */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -98,10 +98,16 @@ async function startProgram(code: string) {
     const work = mkdtempSync(path.join(os.tmpdir(), 'compare-test-'));
     const arm: Arm = { program: 'llama.cpp', model: 'mistral', engine: process.execPath, needs: [],
         command: [process.execPath, '-e', code] };
+    // An nvidia-smi that always tells the same, so that no other program's graphics memory holds up the test
+    writeFileSync(path.join(work, 'nvidia-smi'), '#!/bin/sh\ncase $1 in *index*) echo 0, 9;; *) echo 9;; esac\n',
+        { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${work}:${oldPath}`;
     try {
         return await measureStart(arm, 0, [{ name: 'a', prompt: 'Hi', maxTokens: 5 }],
             { models: '', work, checkout: '', port: 8097 });
     } finally {
+        process.env.PATH = oldPath;
         rmSync(work, { recursive: true });
     }
 }

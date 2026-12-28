@@ -91,7 +91,8 @@ function getStrataqArm(model: Model, places: Places): Arm {
             gpu: [Number(RTX_3060), Number(RTX_3080)],
             args: ['--max-context', CONTEXT, '--concurrent', '1', '--drafter', 'auto', '--draft-rule', 'exact',
                 '--save-on-shutdown', 'off', ...HACKS_OFF,
-                ...model === 'qwen4' ? ['--mtp', files.drafterFolder] : []],
+                // (the ranking of experts that strata-qwen4 learns belongs to the user's own Strataq, beside the model)
+                ...model === 'qwen4' ? ['--mtp', files.drafterFolder, '--save-expert-profile', '0'] : []],
         },
     };
 }
@@ -108,13 +109,16 @@ function getStrataArm(model: Model, places: Places): Arm {
                 '--elastic', '1', '--promote', '3', '--ctx', CONTEXT, '--host', '127.0.0.1', '--port', port],
         };
     }
-    // `prepare.sh strata-qwen4` makes this folder and the run configuration, whose settings Strata's setup chose
-    const control = path.join(places.work, 'strata-control'), config = path.join(places.work, 'strata-qwen4.json');
+    // `prepare.sh strata-qwen4` lets Strata download its engine and write the run configuration, whose settings its
+    // setup chose
+    const { work } = places, config = path.join(work, 'strata-qwen4.json');
     return {
-        program: 'strata', model, engine: path.join(places.work, 'strata-engine/strata'),
-        needs: [...files.shards, config], cwd: control,
-        command: [path.join(control, 'python/bin/python3'), 'serve/server.py', '--engine', 'strata',
-            '--config', config, '--host', '127.0.0.1', '--port', port, '--no-api-key'],
+        program: 'strata', model, needs: [...files.shards, config], cwd: path.join(work, 'strata-control'),
+        engine: path.join(work, 'strata-home/strata/components/shapes/q4_lite/engine',
+            '0.1.94-linux-x86_64-cuda-cuda13/strata'),
+        command: [path.join(work, 'with-usual-loader'), 'env', `XDG_DATA_HOME=${work}/strata-home`,
+            `XDG_CONFIG_HOME=${work}/strata-home/config`, 'python/bin/python3', 'serve/server.py',
+            '--engine', 'strata', '--config', config, '--host', '127.0.0.1', '--port', port, '--no-api-key'],
     };
 }
 

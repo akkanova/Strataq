@@ -9,14 +9,18 @@ The PC has an RTX 3080 (20 GB), an RTX 3060 (12 GB), a Ryzen 9 5900XT and 48 GB 
 | | Mistral 5 Nano, MXFP4_MOE (F32 copy) | Qwen4-35B-A3B, Q6_K-Paired |
 | --- | --- | --- |
 | Strataq | `strata-nemochonk` of this checkout, or a build you name | `strata-qwen4`, likewise |
-| Strata | engine 0.1.96 of commit `464a7bde8`, built from source | release 0.2.44 with its engine 0.1.94 |
+| Strata | engine 0.1.96 of commit `464a7bde8`, built from source | release 0.2.44 with its `strata-q4-lite` 0.1.94 |
 | llama.cpp | release b13743 | release b13743 |
 
 - **Strata and Mistral.** The Mistral engine that Strata ships refuses this file: `unsupported gguf dtype 39`, which is
   MXFP4. Its launcher refuses it too. Strata's source has a second program (`nc_main.cpp`) that reads the file, so this
   comparison builds that one. Say so beside its results: a Strata user does not get this program.
 - **Strata and Qwen4.** Strata does not publish this fine-tune. It runs it as a custom build of the closest size that it
-  does publish, another Q6_K fine-tune.
+  does publish, another Q6_K fine-tune. Its setup writes only the first card, the RTX 3060, even with `--gpus 0,1`.
+  `prepare.sh` gives it both, split as Strata's `layer_split: auto` chooses.
+- **The Qwen4 drafter differs.** Strata takes the one inside the model file (Q4_0). Strataq can't read that one, so it
+  and llama.cpp use the separate Q8_0 file. Compare how many guesses each keeps before you explain a difference by
+  speed.
 
 ## Method
 
@@ -46,7 +50,7 @@ more than 5 GB of a card (this PC's desktop alone uses about 3 GB), leave less t
 cd benchmarks/bespoke/2026-12-28-strataq-strata-llama
 ./prepare.sh programs                                    # done on this PC on 28 December 2026
 ./prepare.sh strata-nc                                   # done
-./prepare.sh strata-qwen4                                # not done: see below
+./prepare.sh strata-qwen4                                # done, 30 GB of converted files
 node --experimental-transform-types compare.ts           # starts nothing: says what is ready
 node --experimental-transform-types compare.ts --run     # measures, and writes results-<time>.json here
 ```
@@ -56,24 +60,23 @@ more or fewer starts. Node must be version 24 or newer.
 
 ## Before the run
 
-1. **Qwen4's files must be readable** by the user who runs this. Then run `./prepare.sh strata-qwen4`. It was not tried:
-   Strata's setup may want other options, or an engine of its own that does not start on NixOS.
-2. **Put the tuned settings in `arms.ts`**, and give the other programs the same care. llama.cpp picks its own with
+1. **Put the tuned settings in `arms.ts`**, and give the other programs the same care. llama.cpp picks its own with
    `--moe-cache-fit`; its `scripts/moe-cache-tune.py` finds the best `--moe-cache-cpu-share` for this PC, which stays 0
    otherwise. Strata's Mistral settings are the ones its `docs/NEMOCHONK.md` uses for two cards. That program also
    keeps a file of popular experts (`--expert-profile`), which its own published speeds used. From reading its code: it
    saves the file only when it ends by itself, and as a server it never does. So each start here learns them anew,
    unless you make the file first with a `--chat` run.
-3. **Let Strataq use its packs.** It keeps a small folder, `strataq-packs`, beside each model. The one beside Mistral
-   exists; if this checkout wants a newer kind, the user who runs this must be able to write there.
-4. **Name the Strataq build.** `engine/build/cuda-release` has no `strata-nemochonk`, so Mistral needs
+2. **Let Strataq use its packs.** It keeps a small folder, `strataq-packs`, beside each model. The one beside Mistral
+   and the one beside Qwen4 exist; if this checkout wants a newer kind, the user who runs this must be able to write
+   there.
+3. **Name the Strataq build.** `engine/build/cuda-release` has no `strata-nemochonk`, so Mistral needs
    `--strataq-engine`.
 
 ## Checked, and not checked
 
 - Passed without a GPU: the scripts' tests (`node --experimental-transform-types --test compare.test.ts`), the type
-  check, `--version` of llama.cpp and both Strata engines, llama.cpp's reading of the arguments, and Strata's reading of
-  the Mistral file's header.
+  check, `--version` of llama.cpp and Strata's Mistral engine, Strata's own test start of its Qwen4 engine, llama.cpp's
+  reading of the arguments, and Strata's reading of the Mistral file's header.
 - Not checked: whether any program loads either model on these cards, whether the memory suffices, and how long a run
   takes.
 - Not covered: several conversations at once, pictures, contexts over 32,768 tokens, and the quality of the answers.
