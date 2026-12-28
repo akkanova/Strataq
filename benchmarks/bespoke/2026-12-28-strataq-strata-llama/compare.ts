@@ -10,8 +10,8 @@
  *  port. Ctrl+C ends the running server too.
  *
  *  A round starts every arm of a model once, in an order that rotates by one place a round. Each start is measured
- *  after a warm-up answer: one 512-token answer to each of the four standard prompts, then the reading of long
- *  prompts. Failed starts are kept in the results.
+ *  after a warm-up (a long text to read and an answer to it): one 512-token answer to each of the four standard
+ *  prompts, then the reading of long prompts. Failed starts are kept in the results.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -24,11 +24,11 @@ import { parseArgs } from 'node:util';
 
 import { startStayingAwake } from '../../../app/scripts/common/stay-awake.ts';
 import { getLongPrompt, STANDARD_PROMPTS } from '../../../app/src/base/benchmarks.ts';
+import { type MemoryReport } from '../../../app/src/base/engine-types.ts';
 import { getArms, MODELS, REQUEST_KEYS, type Arm, type Places } from './arms.ts';
 import { formatSpread, getRotated, measureAnswer, type Answer } from './measure.ts';
 
 const CHECKOUT = path.resolve(import.meta.dirname, '../../..');
-const WARMUP_PROMPT = 'Write a story about a lighthouse keeper who finds a message in a bottle.';
 const ANSWER_TOKENS = 512;
 /** Long prompts are answered this briefly: only their reading is measured. */
 const SHORT_ANSWER_TOKENS = 16;
@@ -37,6 +37,9 @@ const LIST_WORDS = [3000, 10000];
 /** Real text, which uses more of a model's experts than a word list (docs/ENGINE_NOTES_RTX_3000.md), from a fixed
  *  commit so that it never changes. */
 const PROSE_SOURCE = 'dd6ecb895:docs/ENGINE_NOTES_QWEN.md';
+/** Another real text, which every program reads before it is measured, so that its cards hold experts that
+ *  such text uses. */
+const WARMUP_SOURCE = 'dd6ecb895:docs/DEVELOPING.md';
 /** What must be free before a start: less means that another program would share the hardware. */
 const MOST_USED_GPU_MIB = 5120, LEAST_FREE_RAM_GIB = 34;
 /** A model of 50 GB is read from the SSD before the first answer. */
@@ -154,14 +157,16 @@ export async function measureStart(arm: Arm, round: number, tests: Test[], place
         engineSha256: createHash('sha256').update(readFileSync(arm.engine)).digest('hex'), command: arm.command,
         config: arm.config };
     const ask = (prompt: string, maxTokens: number) => measureAnswer(`http://127.0.0.1:${places.port}`, prompt,
-        maxTokens, REQUEST_KEYS[arm.model], interrupt.signal);
+        maxTokens, { ...REQUEST_KEYS[arm.model], ...arm.keys }, interrupt.signal);
     const usedBefore = getGpuUse();
     const server = startServer(arm, places, round), began = performance.now();
     const watch = watchMemory();
     try {
         await waitForAnswer(server, () => ask('Say hello.', 8));
         start.loadSeconds = (performance.now() - began) / 1000;
-        await ask(WARMUP_PROMPT, ANSWER_TOKENS);
+        if (arm.config)     // (Strataq)
+            await waitForExperts(places.port);
+        await ask(`${readDoc(WARMUP_SOURCE)}\n\nExplain the text above to a beginner.`, ANSWER_TOKENS);
         watch.reset();
         for (const test of tests) {
             // The first line keeps a server from reusing an earlier prompt. Every arm gets the same one, because
@@ -217,6 +222,17 @@ async function waitForAnswer(server: ChildProcess, ask: () => Promise<Answer>) {
     throw new Error(`The server gave no answer in ${START_MINUTES} minutes: ${refusal}`);
 }
 
+/** Waits until Strataq's engine holds all the experts it has room for. It answers before that, more slowly; the other
+ *  programs load first. */
+async function waitForExperts(port: number) {
+    const isLoaded = async () => {
+        const response = await fetch(`http://127.0.0.1:${port}/api/memory`, { signal: interrupt.signal });
+        return (await response.json() as Pick<MemoryReport, 'expertFill'>).expertFill.loaded;
+    };
+    if (!await waitUntil(isLoaded, 300))
+        throw new Error('Strataq was still loading experts after 5 minutes.');
+}
+
 /** Tells the server to end, which ends its engine, and kills what still runs after that. */
 async function stopServer(server: ChildProcess) {
     if (server.pid !== undefined && !hasEnded(server))
@@ -257,8 +273,8 @@ async function waitForGpus(usedBefore: number[]) {
 }
 
 /** Waits until `isDone`, for up to `seconds`. Gets whether it was in time. */
-async function waitUntil(isDone: () => boolean, seconds: number): Promise<boolean> {
-    for (let i = 0; i < seconds && !isDone(); i++)
+async function waitUntil(isDone: () => boolean | Promise<boolean>, seconds: number): Promise<boolean> {
+    for (let i = 0; i < seconds && !await isDone(); i++)
         await sleep(1000);
     return isDone();
 }
@@ -287,15 +303,19 @@ function watchMemory() {
 }
 
 function getTests(prose: boolean): Test[] {
-    const text = prose ? execFileSync('git', ['-C', CHECKOUT, 'show', PROSE_SOURCE], { encoding: 'utf8' }) : '';
     return [
         ...['seasons', 'pac-man', 'sprites', 'parser'].map((name, i) => ({ name, prompt: STANDARD_PROMPTS[i],
             maxTokens: ANSWER_TOKENS })),
         ...LIST_WORDS.map(words => ({ name: `list-${words}`, prompt: getLongPrompt(words),
             maxTokens: SHORT_ANSWER_TOKENS })),
         ...prose ? [{ name: 'prose', maxTokens: SHORT_ANSWER_TOKENS,
-            prompt: `${text}\n\nSummarize the text above in five sentences.` }] : [],
+            prompt: `${readDoc(PROSE_SOURCE)}\n\nSummarize the text above in five sentences.` }] : [],
     ];
+}
+
+/** Reads a file of this repository as it was at a commit, given as `<commit>:<path>`. */
+function readDoc(source: string): string {
+    return execFileSync('git', ['-C', CHECKOUT, 'show', source], { encoding: 'utf8' });
 }
 
 /** Makes the results' Markdown table, and lists what makes arms hard to compare. */

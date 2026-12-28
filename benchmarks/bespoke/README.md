@@ -12,7 +12,7 @@ that Strataq no longer has; they are in the git history.
 
 | Folder | What | Files |
 | --- | --- | ---: |
-| [2026-12-28-strataq-strata-llama](2026-12-28-strataq-strata-llama/) | Strataq, Strata and llama.cpp on the same models (prepared, no results yet) | 6 |
+| [2026-12-28-strataq-strata-llama](2026-12-28-strataq-strata-llama/) | Strataq, Strata and llama.cpp on Mistral 5 Nano, 28 December 2026 | 12 |
 
 ## 2026-11
 

@@ -8,9 +8,10 @@
 import path from 'node:path';
 
 import { HACKS_OFF } from '../../../app/src/base/benchmarks.ts';
-import { type ModelConfig } from '../../../app/src/base/model-configs.ts';
+import { setArg, type ModelConfig } from '../../../app/src/base/model-configs.ts';
 
-export type Program = 'strataq' | 'strata' | 'llama.cpp';
+/** `strataq-everyday` is Strataq as people use it: not matched to the others (getEverydayArm). */
+export type Program = 'strataq' | 'strata' | 'llama.cpp' | 'strataq-everyday';
 export const MODELS = ['mistral', 'qwen4'] as const;
 export type Model = typeof MODELS[number];
 
@@ -39,6 +40,8 @@ export interface Arm {
     needs: string[];
     /** Strataq's model configuration, which is written to `<work>/strataq-user-data/<model>.json` before it starts. */
     config?: ModelConfig;
+    /** Request keys of this arm alone, over REQUEST_KEYS. */
+    keys?: object;
 }
 
 /** The context in tokens: enough for the longest prompt, and the same for every arm because it takes GPU memory. */
@@ -55,8 +58,11 @@ export const REQUEST_KEYS: Record<Model, object> = {
 
 /** Gets all arms, by model. */
 export function getArms(places: Places): Arm[] {
-    return MODELS.flatMap(model => [getStrataqArm(model, places), getStrataArm(model, places),
-        getLlamaArm(model, places)]);
+    return [
+        ...MODELS.flatMap(model => [getStrataqArm(model, places), getStrataArm(model, places),
+            getLlamaArm(model, places)]),
+        getEverydayArm(places),
+    ];
 }
 
 /** Gets the model's first file and its drafter's file. */
@@ -89,24 +95,41 @@ function getStrataqArm(model: Model, places: Places): Arm {
         config: {
             exe: engine, model: files.first, arch: model === 'mistral' ? 'nemochonk' : 'qwen4exp',
             gpu: [Number(RTX_3060), Number(RTX_3080)],
-            args: ['--max-context', CONTEXT, '--concurrent', '1', '--drafter', 'auto', '--draft-rule', 'exact',
-                '--save-on-shutdown', 'off', ...HACKS_OFF,
-                // (the ranking of experts that strata-qwen4 learns belongs to the user's own Strataq, beside the model)
-                ...model === 'qwen4' ? ['--mtp', files.drafterFolder, '--save-expert-profile', '0'] : []],
+            lib_dirs: ['/run/opengl-driver/lib'],   // (NixOS keeps the driver's libraries there)
+            args: ['--max-context', CONTEXT, '--concurrent', '1', '--drafter', 'auto', '--save-on-shutdown', 'off',
+                ...HACKS_OFF,
+                // (strata-qwen4 would save the ranking of experts it learns beside the model, for the user's Strataq)
+                ...model === 'qwen4'
+                    ? ['--draft-rule', 'exact', '--mtp', files.drafterFolder, '--save-expert-profile', '0']
+                    // Tuned with the real model on this PC (docs/ENGINE_NOTES_RTX_3000.md), except --ssd-pause-mib. A
+                    // greedy answer is the same with `speculative` as with `exact`
+                    : ['--draft-rule', 'speculative', '--ram-mib', '30720', '--vram-reserve-mib', '1024',
+                        '--ssd-pause-mib', '0']],
         },
     };
+}
+
+/** Strataq with the temperature and the draft rule of new model configurations, and otherwise the tuned settings. That
+ *  rule, `typical`, keeps more guesses than the model itself would have written, which the other arms don't do. */
+function getEverydayArm(places: Places): Arm {
+    const arm = getStrataqArm('mistral', places), config = arm.config!;
+    return { ...arm, program: 'strataq-everyday', keys: { temperature: 0.7 },
+        config: { ...config, args: setArg(config.args, '--draft-rule', 'typical') } };
 }
 
 function getStrataArm(model: Model, places: Places): Arm {
     const files = getModelFiles(model, places), port = String(places.port);
     if (model === 'mistral') {
         const engine = path.join(places.work, 'strata-nc/strata-nemochonk');
+        // `prepare.sh strata-profile` makes it; as a server, the program would start without one every time
+        const profile = path.join(places.work, 'strata-nc/mistral.eprof');
         return {
-            program: 'strata', model, engine, needs: [...files.shards, files.drafter],
+            program: 'strata', model, engine, needs: [...files.shards, files.drafter, profile],
             // The faster card runs all layers; the other one holds experts (Strata's docs/NEMOCHONK.md)
             command: [engine, '--model', files.first, '--mtp-gguf', files.drafter, '--mtp', '1', '--mtp-depth', '2',
                 '--lookup', '3', '--gpus', '1', '--gpu-ids', RTX_3080, '--peer-device', RTX_3060, '--peer-direct', '1',
-                '--elastic', '1', '--promote', '3', '--ctx', CONTEXT, '--host', '127.0.0.1', '--port', port],
+                '--elastic', '1', '--promote', '3', '--expert-profile', profile, '--ctx', CONTEXT,
+                '--host', '127.0.0.1', '--port', port],
         };
     }
     // `prepare.sh strata-qwen4` lets Strata download its engine and write the run configuration, whose settings its
@@ -124,12 +147,14 @@ function getStrataArm(model: Model, places: Places): Arm {
 
 function getLlamaArm(model: Model, places: Places): Arm {
     const files = getModelFiles(model, places), engine = path.join(places.work, 'llama/llama-server');
+    // How much of the missing experts the CPU computes: of 0, 0.5, 0.8, 0.9, 0.97 and 1, this was the fastest here
+    const share = model === 'mistral' ? ['--moe-cache-cpu-share', '0.9'] : [];
     return {
         program: 'llama.cpp', model, engine, needs: [...files.shards, files.drafter],
         // --moe-cache-fit picks the batch, load mode and expert cache from the free memory and logs what it picked.
         // --cache-ram 0: keeping old prompts would take up to 8 GiB of the RAM that the experts need
-        command: [engine, '-m', files.first, '--moe-cache-fit', '-c', CONTEXT, '-np', '1', '--cache-ram', '0',
-            '--jinja', '--spec-type', 'draft-mtp', '--spec-draft-model', files.drafter,
+        command: [engine, '-m', files.first, '--moe-cache-fit', ...share, '-c', CONTEXT, '-np', '1',
+            '--cache-ram', '0', '--jinja', '--spec-type', 'draft-mtp', '--spec-draft-model', files.drafter,
             '--host', '127.0.0.1', '--port', String(places.port)],
     };
 }

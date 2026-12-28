@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Prepares the other two programs of the comparison in the work folder. Starts no model and uses no GPU.
+# Prepares the other two programs of the comparison in the work folder. Only strata-profile starts a model.
 #   prepare.sh programs       download llama.cpp and Strata (official builds, about 1.4 GB) and make them run on NixOS
 #   prepare.sh strata-nc      build the Strata program that reads Mistral 5 Nano GGUFs (needs a free PC: 8 GB of RAM)
+#   prepare.sh strata-profile let that program learn Mistral 5 Nano's popular experts (loads the model on both cards)
 #   prepare.sh strata-qwen4   let Strata prepare Qwen4-35B (needs read access to the model, and about 35 GB of disk)
 # WORK=DIR chooses the work folder (default: ../bench-3way beside the checkout), MODELS=DIR the models' folder.
 set -euo pipefail
@@ -80,6 +81,18 @@ strata-nc() {
   mkdir -p strata-nc && cp strata-nc.build/strata-nemochonk strata-nc/
 }
 
+strata-profile() {
+  local name=Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE
+  need_ram 34
+  # (none of the comparison's prompts, so that Strata does not know those in advance)
+  CUDA_DEVICE_ORDER=PCI_BUS_ID strata-nc/strata-nemochonk --model "$MODELS/$name-F32/$name-00001-of-00002.gguf" \
+    --gpus 1 --gpu-ids 1 --peer-device 0 --peer-direct 1 --ctx 8192 --gen 1500 \
+    --expert-profile strata-nc/mistral.eprof \
+    --chat "Describe how a small town prepares for a winter storm. Then write a Python class for a bank account with \
+tests, and explain in German how bread is baked."
+  ls -la strata-nc/mistral.eprof
+}
+
 strata-qwen4() {
   local name=Qwen4-35B-A3B-Unbound-Q6_K-Paired drafter=mtp-Qwen4-35B-A3B-Unbound-Q8_0.gguf
   local model=$MODELS/$name
@@ -116,6 +129,6 @@ flake_folder() {
 }
 
 case ${1:-} in
-  programs | strata-nc | strata-qwen4) "$1" ;;
-  *) sed -n '2,6s/^# \?//p' "$here/prepare.sh"; exit 1 ;;
+  programs | strata-nc | strata-profile | strata-qwen4) "$1" ;;
+  *) sed -n '2,7s/^# \?//p' "$here/prepare.sh"; exit 1 ;;
 esac

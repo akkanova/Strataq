@@ -68,10 +68,11 @@ test('formats a median with its range', () => {
     assert.equal(formatSpread([]), '-');
 });
 
-test('each model has the three programs, and all arms the same context', () => {
+test('each model has the three programs, Mistral also everyday Strataq, and all arms the same context', () => {
     const arms = getArms({ models: '/m', work: '/w', checkout: '/c', port: 1 });
     assert.deepEqual(arms.map(a => `${a.model}/${a.program}`),
-        MODELS.flatMap(m => ['strataq', 'strata', 'llama.cpp'].map(p => `${m}/${p}`)));
+        [...MODELS.flatMap(m => ['strataq', 'strata', 'llama.cpp'].map(p => `${m}/${p}`)),
+            'mistral/strataq-everyday']);
     for (const arm of arms.filter(a => !a.needs.some(file => file.endsWith('strata-qwen4.json'))))
         assert.ok([...arm.command, ...arm.config?.args ?? []].includes('32768'), arm.command.join(' '));
 });
