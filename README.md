@@ -348,8 +348,8 @@ Use an ISTA-DAS model: `IST-DAS-1.75bpw` (239 GB download), `IST-DAS-2.00bpw` (2
 picture. The model normally fills the card, so the reader then runs on the processor. There it took about 6 s on a
 Ryzen 9 5900XT, and it reads pictures in less detail (at most about 300 picture tokens instead of 1024). To keep it on
 the card, set **Reserve free VRAM** in the model configuration to 4300 MiB (enough on that RTX 3080); the model then has
-less room and may write more slowly. Mistral's pictures were tested with the real picture reader, but only with a
-stand-in for the model itself: how well the real model describes a picture is not tested yet.
+less room and may write more slowly. On an RTX 3080 with an RTX 3060, the model answered 11 questions about 5 test
+pictures correctly: shapes and their places, text, a bar chart and a photo of a newspaper.
 - DeepSeek V4.1 reads pictures itself when its `mmproj-....gguf` file is beside it.
 - Muse Glimmer 1.5 cannot read pictures in Strataq yet.
 
