@@ -14,6 +14,12 @@ namespace strata::nemochonk {
 
 using models::Matrix;
 
+/// Layers [first, end) of the model, which one GPU of a layer split runs.
+struct LayerRange {
+    int64_t first = 0, end = INT64_MAX;
+    bool holds(int64_t layer) const { return layer >= first && layer < end; }
+};
+
 /// How one half of a layer (its mixer or its feed-forward) reads the residual's streams and writes to them
 /// (kernels/residual.hpp).
 struct ResidualWeights {
@@ -58,12 +64,18 @@ struct DrafterWeights {
 
 class Weights : public models::DenseWeights {
 public:
-    /// Opens the model of GGUF file `path` (any of its parts) and copies its dense weights to the current GPU, BF16
-    /// matrices as Q8_0 unless the setting keep-bf16 is on; those of the drafter in GGUF file `drafter` too, unless it
-    /// is empty.  False (and `err`) when a weight is missing or no kernel takes it.
-    bool load(const std::string& path, const std::string& drafter, std::string& err);
+    /// Opens the model of GGUF file `path` (any of its parts) and copies the dense weights of `layers` to the current
+    /// GPU, BF16 matrices as Q8_0 unless the setting keep-bf16 is on; with the last layer also the head and the weights
+    /// of the drafter in GGUF file `drafter`, unless that is empty.  False (and `err`) when a weight is missing or no
+    /// kernel takes it.
+    bool load(const std::string& path, const std::string& drafter, std::string& err, LayerRange layers = {});
+    /// Does what `load` does for every layer but the copies: no weight has an address then, and no GPU is needed.
+    bool describe(const std::string& path, const std::string& drafter, std::string& err);
 
     const Geometry& geometry() const { return geometry_; }
+    /// Gets the dense bytes on the GPU by layer, the last layer's with the head and the drafter; 0 for layers not
+    /// loaded.
+    const std::vector<uint64_t>& get_layer_bytes() const { return layer_bytes_; }
     const std::vector<LayerWeights>& layers() const { return layers_; }
     /// Gets the drafter's weights; null without one.
     const DrafterWeights* drafter() const { return has_drafter_ ? &drafter_ : nullptr; }
@@ -81,13 +93,16 @@ private:
     void place_residual(ResidualWeights& w, const std::string& p, const std::string& half, const std::string& norm);
     void place_gdp(GdpWeights& w, const std::string& p);
     void place_mqa(MqaWeights& w, const std::string& p);
-    /// Places a layer's shared expert and what its routed experts need beside their own weights, whose places in the
-    /// files go to `e`.
-    void place_experts(LayerWeights& w, const std::string& p, core::ExpertFileLayout& e);
-    void place_drafter(DrafterWeights& w, const std::string& p, core::ExpertFileLayout& experts);
+    /// Places a layer's shared expert and what its routed experts need beside their own weights.
+    void place_experts(LayerWeights& w, const std::string& p);
+    /// Describes a layer's routed experts, whose places in the files go to `e`.
+    void describe_experts(kernels::NativeExpertLayout& layout, const std::string& p, core::ExpertFileLayout& e);
+    void place_drafter(DrafterWeights& w, const std::string& p);
+    void place_all(const std::string& path, const std::string& drafter, LayerRange layers);
 
     Geometry geometry_;
     std::vector<LayerWeights> layers_;
+    std::vector<uint64_t> layer_bytes_;
     DrafterWeights drafter_;
     bool has_drafter_ = false;
     const float *head_read_ = nullptr, *head_norm_ = nullptr;

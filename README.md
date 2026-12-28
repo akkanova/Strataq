@@ -320,8 +320,12 @@ Its experts are 4-bit already. The rest is 16-bit, and Strataq turns that into 8
 16-bit weights** is on in the model configuration. Its dense weights then take 4.7 GB of graphics memory and its
 conversations little, so an 8 GB card can run it, but slowly. That PC, limited to 6 GB of graphics memory and 22 GB of
 RAM for the model, wrote 5 to 8 tokens/s without the drafter; with the whole model in graphics memory it wrote about 39
-with it. The other packs on the Get models page are untested, and so are NVIDIA cards. It runs on one graphics card, and
-cannot read pictures yet.
+with it. The other packs on the Get models page are untested. It cannot read pictures yet.
+
+It runs on one or several graphics cards. With several NVIDIA cards (**GPUs** `0,1` in the model configuration), the
+last one runs the model and the others hold popular experts and compute them for it, so list the fastest card last. On
+NVIDIA cards only its speed was measured so far, with a stand-in model of random weights:
+[ENGINE_NOTES_RTX_3000.md](docs/ENGINE_NOTES_RTX_3000.md#mistral-5-nano-on-that-pc-27-december-2026).
 
 ### Muse Glimmer 1.5 (preview)
 

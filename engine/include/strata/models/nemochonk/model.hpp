@@ -1,18 +1,25 @@
-// include/strata/models/nemochonk/model.hpp - runs Mistral 5 NemoChonk on one GPU: a piece of one conversation's prompt,
-// or a step of a few tokens of several conversations, of which some may be guesses.
+// include/strata/models/nemochonk/model.hpp - runs Mistral 5 NemoChonk, or a range of its layers, on one GPU: a piece
+// of one conversation's prompt, or a step of a few tokens of several conversations, of which some may be guesses.
+//
+// When GPUs split the layers, each has a Model of its own ones (set_next).  A run then calls each in order; the GPUs
+// hand the residual on through host memory without the host waiting.  The last one also has the head and the drafter.
 #pragma once
 
 #include "strata/common/kernels/expert_groups.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
+#include "strata/common/kernels/prefill/staged_relu_experts.hpp"
 #include "strata/models/nemochonk/cpu_experts.hpp"
 #include "strata/models/nemochonk/kernels/attention.hpp"
 #include "strata/models/nemochonk/kernels/feed_forward.hpp"
 #include "strata/models/nemochonk/kernels/residual.hpp"
+#include "strata/models/nemochonk/lent_experts.hpp"
 #include "strata/models/nemochonk/weights.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace strata::nemochonk {
@@ -49,20 +56,36 @@ public:
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
 
-    /// Loads the dense weights of the GGUF model at `path` and of its drafter at `drafter` (empty: none), and makes the
-    /// work buffers for runs of up to `max_tokens` tokens in conversations of up to `context`, all on the current GPU.
-    /// False (and `err`) when it cannot.
-    bool load(const std::string& path, const std::string& drafter, int max_tokens, int64_t context, std::string& err);
+    /// Loads the dense weights of `layers` of the GGUF model at `path`, with the last layer also those of its drafter
+    /// at `drafter` (empty: none), and makes the work buffers for runs of up to `max_tokens` tokens in conversations of
+    /// up to `context`, all on the current GPU.  False (and `err`) when it cannot.
+    bool load(const std::string& path, const std::string& drafter, int max_tokens, int64_t context, std::string& err,
+              LayerRange layers = {});
+    /// Makes `next`, whose layers follow this one's, take over the runs from here.
+    bool set_next(Model& next, std::string& err);
 
     const Geometry& geometry() const { return weights_.geometry(); }
     const Weights& weights() const { return weights_; }
-    uint64_t get_gpu_bytes() const { return weights_.get_gpu_bytes() + buffer_bytes_; }
+    const LayerRange& layers() const { return layers_; }
+    int device() const { return device_; }
+    uint64_t get_gpu_bytes() const { return weights_.get_gpu_bytes() + get_buffer_bytes(); }
+    uint64_t get_buffer_bytes() const { return buffer_bytes_ + staged_experts_.get_gpu_bytes(); }
 
-    /// Lets the CPU compute the experts that have no address; the model needs it unless all have one.
-    void set_cpu_experts(CpuExperts* experts) { cpu_experts_ = experts; }
-    /// Sets where the GPU reads each routed expert (layer * n_expert + expert, the drafter's layer last) from now on;
-    /// null: it cannot.  The drafter goes without the experts that have none.
-    bool set_expert_addresses(const std::vector<const uint8_t*>& at, std::string& err);
+    /// Lets the CPU compute the experts that the GPU does not, as the requests of GPU `stage` of a layer split; the
+    /// model needs it unless the GPU can read them all.  `takes_ram`: in a step also those in RAM, while the GPU runs
+    /// the rest of the layer, instead of the GPU reading them over its link.
+    void set_cpu_experts(CpuExperts* experts, size_t stage, bool takes_ram) {
+        cpu_experts_ = experts;
+        stage_ = stage;
+        cpu_takes_ram_ = takes_ram;
+    }
+    /// Lets other GPUs compute the experts they hold (LentExperts::set_addresses), each those of layers of its own.
+    void set_lenders(std::vector<LentExperts*> lenders) { lenders_ = std::move(lenders); }
+    /// Sets where the GPU can read each routed expert (layer * n_expert + expert, the drafter's layer last) from now
+    /// on, and which of the others are `lent` (empty: none).  The drafter goes without the experts that are nowhere.
+    bool set_expert_places(std::vector<prefill::ExpertPlace> places, std::string& err, std::vector<uint8_t> lent = {});
+    /// Gets how often each of those experts was routed to by prompts since the last call; empty when nothing counted.
+    std::vector<float> take_prompt_uses() { return std::exchange(prompt_uses_, {}); }
 
     /// Runs the `tokens` of `windows`, which follow one another, and stores their K/V cells.  More than kWindowTokens
     /// are one conversation's, with `keep`, and take kernels made for prompts, which round differently.  What a token
@@ -74,7 +97,7 @@ public:
     /// kWindowTokens): rows of Geometry::n_vocab floats on the GPU, valid until the next call.
     const float* compute_logits(int token, int n);
     /// Copies the routed experts of the step's windows to `ids`, [layers][kWindowTokens][n_expert_used] (-1 in the
-    /// layers without experts), once the queued work is done.
+    /// layers without experts and in other GPUs'), once the queued work is done.
     bool copy_window_routes(std::vector<int32_t>& ids) const;
     // The drafter (src/models/nemochonk/drafter.cpp), which guesses the tokens after the conversation's next one.
 
@@ -133,8 +156,27 @@ private:
     void normalize(float* x, const float* norm, int n);
     /// update_ = ff_down * activation(ff_up * x_): a dense layer's feed-forward, or the shared expert's.
     void run_dense(const LayerWeights& w, int n);
-    /// Adds the routed experts' output for routed_x_ to update_.
-    void run_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids);
+    /// Routes the tokens by routed_x_ into `ids` and has the CPU start on its experts.  That comes before the layer's
+    /// mixer, so that the CPU computes while the GPU runs the mixer and the shared expert.
+    void start_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids);
+    /// Computes the GPU's experts and adds the output of all of them to update_.
+    void finish_experts(const MoeWeights& w, size_t layer, int n, const int32_t* ids);
+    /// Computes the GPU's experts into mixed_, a prompt's for some of its tokens at a time.
+    void run_grouped_experts(const MoeWeights& w, size_t layer, int n, const int32_t* ids);
+    /// Does the same for a prompt with staged_experts_, for all of its tokens at once, and has the lender start.
+    void run_staged_experts(const MoeWeights& w, size_t layer, int n);
+    bool is_staged(size_t layer, int n) const { return n > kWindowTokens && has_staged_experts_[layer]; }
+    /// Gets the GPU that lends experts of `layer`, or null.
+    LentExperts* find_lender(size_t layer) const {
+        const auto it = std::find_if(lenders_.begin(), lenders_.end(), [=](LentExperts* l) { return l->lends(layer); });
+        return it == lenders_.end() ? nullptr : *it;
+    }
+    /// Queues the residual's way to the next GPU, and from the previous one.
+    void send_streams(int n);
+    void receive_streams(int n);
+    size_t get_stream_bytes(int n) const {
+        return (size_t) (n * geometry().streams * geometry().n_embd) * sizeof(float);
+    }
     /// y = m * x for `n` rows; `x` null: for the x of the last call, which has not changed since.
     void multiply(const Matrix& m, const float* x, float* y, int n);
     /// Applies the pending write to the streams and makes the reads.
@@ -147,7 +189,10 @@ private:
     void prepare_prompt_products();
 
     Weights weights_;
+    LayerRange layers_;
+    int device_ = 0;
     prefill::Gemm prompt_products_;
+    prefill::StagedReluExperts staged_experts_;
     void* stream_ = nullptr;
     int max_tokens_ = 0;
     std::vector<void*> buffers_;
@@ -158,10 +203,14 @@ private:
     int32_t* host_keep_on_gpu_ = nullptr;
     int32_t* row_ids_ = nullptr;           ///< 0, 1, 2, ..
     ResidualWrite pending_;                ///< the write that the next step_residual applies
+    Model *next_ = nullptr, *previous_ = nullptr;   ///< on the other GPUs
+    float* host_streams_ = nullptr;        ///< page-locked, [max_tokens][3][n_embd]: the residual for next_
+    void* sent_ = nullptr;                 ///< an event: host_streams_ is complete
 
     // [max_tokens][..]
     float *streams_ = nullptr, *x_ = nullptr, *routed_x_ = nullptr, *update_ = nullptr;
     float *wide_ = nullptr, *mixed_ = nullptr;   ///< inner values of a layer
+    float* latent_ = nullptr;                    ///< [..][latent_dim]: the routed experts' input
     float *small_ = nullptr;                     ///< the attention's K, V and index key; the routed layers' logits
     uint8_t* x_q8_ = nullptr;                    ///< the last product's input as q8_1 blocks, or
     uint16_t* x_f16_ = nullptr;                  ///< as FP16, for a prompt's piece
@@ -175,11 +224,30 @@ private:
     void *find_scratch_ = nullptr, *attend_scratch_ = nullptr, *expert_scratch_ = nullptr;
     uint16_t* expert_inner_ = nullptr;           ///< run_relu_experts' inner values
     kernels::ExpertGroups groups_;
-    unsigned long long* addresses_ = nullptr;    ///< [layers + 1][n_expert]
-    int32_t* on_gpu_ = nullptr;                  ///< [layers + 1][n_expert]: 0 where `addresses_` has one, else -1
-    std::vector<bool> lacks_experts_;            ///< per layer: an expert has no address
+    /// Which experts the GPU computes, and where they are.
+    struct ExpertTable {
+        unsigned long long* at = nullptr;   ///< [layers + 1][n_expert]; 0: not the GPU's
+        int32_t* on_gpu = nullptr;          ///< [layers + 1][n_expert]: 0 when this or another GPU computes it, else -1
+        std::vector<bool> lacks;            ///< per layer: an expert is not the GPU's
+        std::vector<bool> needs_cpu;        ///< per layer: an expert is no GPU's
+    };
+    ExpertTable step_experts_, prompt_experts_;
+    const ExpertTable& get_table(int n) const { return n > kWindowTokens ? prompt_experts_ : step_experts_; }
+    /// Tells whether the CPU has a part in the experts of `layer` in a run of `n` tokens (never in the drafter's).
+    bool needs_cpu(size_t layer, int n) const {
+        return cpu_experts_ && layer < geometry().layers.size() && get_table(n).needs_cpu[layer];
+    }
+    uint8_t* host_tables_ = nullptr;             ///< page-locked: what set_expert_places copies to both
+    std::vector<prefill::ExpertPlace> places_;   ///< set_expert_places'
     std::vector<bool> has_prompt_experts_;       ///< per layer: prefill::run_relu_experts takes its experts
+    std::vector<bool> has_staged_experts_;       ///< per layer: staged_experts_ takes them
+    int32_t* host_ids_ = nullptr;                ///< page-locked: a prompt's expert_ids_, for staged_experts_
+    void* routed_ = nullptr;                     ///< an event: host_ids_ is complete
+    std::vector<float> prompt_uses_;             ///< take_prompt_uses'
+    std::vector<LentExperts*> lenders_;
     CpuExperts* cpu_experts_ = nullptr;
+    size_t stage_ = 0;
+    bool cpu_takes_ram_ = false;
 
     // the drafter's
     float* window_hidden_ = nullptr;             ///< [kWindowTokens][n_embd]: the hidden states of a step's tokens

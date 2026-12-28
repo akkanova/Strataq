@@ -561,6 +561,9 @@ constexpr SettingInfo kSettings[] = {
     {"ds4-restore-points", Int, DSV41, Default,
      "Sets how many restore points one prompt keeps. The managed start sets it; the engine alone keeps 4."},
     // ---- Mistral 5 Nano (strata-nemochonk)
+    {"cpu-ram-experts", Switch, NemoChonk, Default,
+     "In a decode step the CPU computes the experts that are in RAM but not in the GPU, while the GPU runs the rest of "
+     "the layer. On by default, but off on an integrated GPU; 0 has the GPU read them from RAM."},
     {"keep-bf16", Switch, NemoChonk, OptIn,
      "Keeps the 16-bit matrices of the model's file. Off: they become 8-bit (Q8_0) as the model loads, which halves "
      "their memory and makes answers faster."},

@@ -3,6 +3,7 @@
 // hidden state before it, so the drafter reads tokens that the model has run without running its own layer.
 #include "strata/models/nemochonk/model.hpp"
 
+#include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/sampler.hpp"
@@ -13,6 +14,7 @@
 namespace strata::nemochonk {
 
 void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row) {
+    const core::OnDevice on(device_);
     const DrafterWeights& w = *weights_.drafter();
     const size_t N = (size_t) geometry().n_embd;
     const bool is_step = row + n <= kWindowTokens;
@@ -27,6 +29,7 @@ void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n
 
 int Model::draft(const ConversationState& c, int32_t token, int64_t first, int n, int vocabulary, int32_t* out,
                  const std::function<bool(int, float)>& keep, std::vector<int32_t>& experts) {
+    const core::OnDevice on(device_);
     const DrafterWeights& w = *weights_.drafter();
     const Geometry& g = geometry();
     const size_t K = (size_t) g.n_expert_used;
@@ -43,11 +46,13 @@ int Model::draft(const ConversationState& c, int32_t token, int64_t first, int n
         run_mqa({{c.drafter, first + count, 0, 1}}, w.layer.mqa);
         copy_rows(routed_x_, joined_, 1);   // the routed experts read what the attention read
         normalize(routed_x_, w.layer.moe.norm, 1);
+        int32_t* const ids = draft_routes_ + (size_t) count * K;
+        start_experts(w.layer.moe, g.layers.size(), 1, ids);
         kernels::add_inplace(joined_, update_, g.n_embd, stream_);
         copy_rows(x_, joined_, 1);
         normalize(x_, w.layer.ff.norm, 1);
         run_dense(w.layer, 1);
-        run_experts(w.layer.moe, g.layers.size(), 1, draft_routes_ + (size_t) count * K);
+        finish_experts(w.layer.moe, g.layers.size(), 1, ids);
         kernels::add_inplace(joined_, update_, g.n_embd, stream_);
         normalize(joined_, w.out_norm, 1);
         copy_rows(hidden_, joined_, 1);     // which the next guess follows

@@ -13,32 +13,58 @@ constexpr uint32_t kNvfp4 = 40;
 
 }  // namespace
 
-bool Weights::load(const std::string& path, const std::string& drafter, std::string& err) {
+bool Weights::load(const std::string& path, const std::string& drafter, std::string& err, LayerRange layers) {
     try {
-        err = read_geometry(open(path), geometry_);
-        if (!err.empty())
-            return false;
-        keeps_bf16_ = settings().is_on("keep-bf16", false);
-        const Geometry& g = geometry_;
-        layers_.resize(g.layers.size());   // (fill writes into it)
-        experts_.resize(g.layers.size());
-        for (size_t l = 0; l < layers_.size(); ++l)
-            place_layer(l, "blk." + std::to_string(l) + ".");
-        place_floats(head_read_, "hc_head_read.weight", {g.streams});
-        place_floats(head_norm_, "output_norm.weight", {g.n_embd});
-        place_matrix(head_, {{"output.weight", g.n_vocab}}, g.n_embd);
-        set_embedding("token_embd.weight", g.n_embd, g.n_vocab);
-        if (!drafter.empty()) {
-            open(drafter);
-            place_drafter(drafter_, find_layer_of("nextn.eh_proj.weight"), experts_.emplace_back());
-            has_drafter_ = true;
-        }
+        place_all(path, drafter, layers);
         fill();
         return true;
     } catch (const std::exception& e) {
         err = e.what();
         return false;
     }
+}
+
+bool Weights::describe(const std::string& path, const std::string& drafter, std::string& err) {
+    try {
+        place_all(path, drafter, {});
+        return true;
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
+}
+
+void Weights::place_all(const std::string& path, const std::string& drafter, LayerRange layers) {
+    if (const std::string why = read_geometry(open(path), geometry_); !why.empty())
+        throw std::runtime_error(why);
+    keeps_bf16_ = settings().is_on("keep-bf16", false);
+    const Geometry& g = geometry_;
+    const bool has_last = layers.holds(g.n_layers() - 1);
+    layers_.resize(g.layers.size());   // (fill writes into it)
+    layer_bytes_.resize(g.layers.size());
+    experts_.resize(g.layers.size());
+    for (size_t l = 0; l < layers_.size(); ++l) {
+        const std::string p = "blk." + std::to_string(l) + ".";
+        const uint64_t before = get_gpu_bytes();
+        if (layers.holds((int64_t) l))
+            place_layer(l, p);
+        layer_bytes_[l] = get_gpu_bytes() - before;
+        if (g.layers[l].ff == FeedForward::Moe)
+            describe_experts(layers_[l].moe.expert, p, experts_[l]);
+    }
+    const uint64_t before = get_gpu_bytes();
+    if (has_last) {
+        place_floats(head_read_, "hc_head_read.weight", {g.streams});
+        place_floats(head_norm_, "output_norm.weight", {g.n_embd});
+        place_matrix(head_, {{"output.weight", g.n_vocab}}, g.n_embd);
+    }
+    set_embedding("token_embd.weight", g.n_embd, g.n_vocab);
+    if (has_last && !drafter.empty()) {
+        open(drafter);
+        place_drafter(drafter_, find_layer_of("nextn.eh_proj.weight"));
+        has_drafter_ = true;
+    }
+    layer_bytes_.back() += get_gpu_bytes() - before;
 }
 
 void Weights::place_layer(size_t layer, const std::string& p) {
@@ -59,7 +85,7 @@ void Weights::place_layer(size_t layer, const std::string& p) {
         return;
     }
     place_floats(w.moe.read, p + "hc_moe_read.weight", {g.streams});
-    place_experts(w, p, experts_[layer]);
+    place_experts(w, p);
 }
 
 void Weights::place_residual(ResidualWeights& w, const std::string& p, const std::string& half,
@@ -104,7 +130,7 @@ void Weights::place_mqa(MqaWeights& w, const std::string& p) {
     place_floats(w.index_k_bias, p + "indexer.k_norm.bias", {g.idx_key_dim});
 }
 
-void Weights::place_experts(LayerWeights& w, const std::string& p, core::ExpertFileLayout& e) {
+void Weights::place_experts(LayerWeights& w, const std::string& p) {
     const Geometry& g = geometry_;
     const int64_t N = g.n_embd;
     place_matrix(w.ff_up, {{p + "ffn_up_shexp.weight", g.n_ff_exp}}, N);
@@ -115,17 +141,21 @@ void Weights::place_experts(LayerWeights& w, const std::string& p, core::ExpertF
     place_floats(w.moe.routed_norm, p + "ffn_routed_norm.weight", {g.latent_dim});
     place_matrix(w.moe.latent_down, {{p + "ffn_latent_down.weight", g.latent_dim}}, N);
     place_matrix(w.moe.latent_up, {{p + "ffn_latent_up.weight", N}}, g.latent_dim);
+}
+
+void Weights::describe_experts(kernels::NativeExpertLayout& layout, const std::string& p, core::ExpertFileLayout& e) {
+    const Geometry& g = geometry_;
     const Tensor& up = find(p + "ffn_up_exps.weight", {g.latent_dim, g.n_ff_exp, g.n_expert});
     const Tensor& down = find(p + "ffn_down_exps.weight", {g.n_ff_exp, g.latent_dim, g.n_expert});
     if (up.info->type == kNvfp4 || down.info->type == kNvfp4 ||
         !kernels::native_expert_supported((int) up.info->type, (int) down.info->type, g.latent_dim, g.n_ff_exp))
         throw std::runtime_error(p + "ffn_*_exps are " + up.info->type_name() + " and " +
                                  down.info->type_name() + ", which no kernel of this engine takes together");
-    w.moe.expert = kernels::native_relu_expert_layout((int) up.info->type, (int) down.info->type, g.latent_dim,
-                                                      g.n_ff_exp, kReluLimit);
+    layout = kernels::native_relu_expert_layout((int) up.info->type, (int) down.info->type, g.latent_dim, g.n_ff_exp,
+                                                kReluLimit);
     e.n_exp = (int) g.n_expert;
-    e.blob = w.moe.expert.bytes;
-    const uint64_t up_bytes = w.moe.expert.down_off;
+    e.blob = layout.bytes;
+    const uint64_t up_bytes = layout.down_off;
     const auto place_expert = [&](int matrix, const Tensor& t, uint64_t at, uint64_t bytes) {
         e.file[matrix] = (int) t.file_index;
         e.off[matrix] = t.file->data_start() + t.info->offset;
@@ -136,7 +166,7 @@ void Weights::place_experts(LayerWeights& w, const std::string& p, core::ExpertF
     place_expert(2, down, up_bytes, e.blob - up_bytes);
 }
 
-void Weights::place_drafter(DrafterWeights& w, const std::string& p, core::ExpertFileLayout& experts) {
+void Weights::place_drafter(DrafterWeights& w, const std::string& p) {
     const int64_t N = geometry_.n_embd;
     place_floats(w.embedding_norm, p + "nextn.enorm.weight", {N});
     place_floats(w.hidden_norm, p + "nextn.hnorm.weight", {N});
@@ -145,7 +175,8 @@ void Weights::place_drafter(DrafterWeights& w, const std::string& p, core::Exper
     place_floats(w.layer.mixer.norm, p + "attn_norm.weight", {N});
     place_floats(w.layer.ff.norm, p + "ffn_norm.weight", {N});
     place_mqa(w.layer.mqa, p);
-    place_experts(w.layer, p, experts);
+    place_experts(w.layer, p);
+    describe_experts(w.layer.moe.expert, p, experts_.emplace_back());
 }
 
 }  // namespace strata::nemochonk

@@ -99,7 +99,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
             const bool own = c.lent.empty() || key.layer >= facts_.n_layers ||
                              (slot >= 0 ? key.layer >= c.lb && key.layer < c.le : c.lent[i] < 0);
             (own ? model_.get_residency()[i] : c.lent[i]) = slot;
-            residency_changed_ = residency_changed_ || own;
+            residency_changed_ = true;   // (a model may keep a copy of `lent` too)
         };
         hooks.leaving = [this, &c = card](strata::core::ExpertKey key, const uint8_t* bytes) {
             if (ram_.use_if_held(key) || ram_placed_ ||
@@ -204,11 +204,14 @@ int PagedEngine::serve() {
         say("error: publishing the initial expert addresses: %s\n", err.c_str());
         return 1;
     }
-    if (cards_.size() > 1) {   // The server's stage-plan parser requires this spelling, including CUDA on HIP.
+    // (a card may run no layers and only lend experts)
+    if (std::count_if(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.le > c.lb; }) > 1) {
+        // The server's stage-plan parser requires this spelling, including CUDA on HIP.
         std::string plan;
         for (const PagedCard& card : cards_)
-            plan += (plan.empty() ? "" : ", ") + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) +
-                    " (CUDA" + std::to_string(card.dev) + ")";
+            if (card.le > card.lb)
+                plan += (plan.empty() ? "" : ", ") + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) +
+                        " (CUDA" + std::to_string(card.dev) + ")";
         std::fprintf(stderr, "strata serve: layer split: layers %s, one hand-off per window\n", plan.c_str());
     }
     if (!steer_drafter(-1))

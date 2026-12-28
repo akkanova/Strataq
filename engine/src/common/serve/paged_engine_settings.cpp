@@ -743,10 +743,7 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
         ram_.place(&order);
     } else if (ram_was_placed) {
         ram_.place(nullptr);   // as after the start-up fill: the RAM's pool leaves the GPUs' experts to them
-        const std::vector<int32_t>& residency = model_.get_residency();
-        ram_.pages().stop_wanting_if([&](ExpertKey k) {
-            return residency[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
-        });
+        ram_.pages().stop_wanting_if([&](ExpertKey k) { return is_ram_copy_spare(k); });
     } else {
         return true;
     }

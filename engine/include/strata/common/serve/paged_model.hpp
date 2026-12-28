@@ -142,6 +142,11 @@ struct PagedModelFacts {
     uint64_t row_bytes = 0;                 ///< the bytes of one row's hidden state, which a hop carries each way
     /// the ms the CPU takes for one routed expert of a decode step, against which a hop to another card is weighed
     double cpu_expert_ms = 0;
+    /// Its prompt reads too have the experts that a card lends (PagedCard::lent) computed there, so that the RAM's pool
+    /// needs no copies of them.
+    bool lends_for_prompts = false;
+    /// The adaptive tier also swaps the experts that the cards lend (measured for Mistral 5 Nano only).
+    bool adapts_lent_experts = false;
 };
 
 /// The memory a prompt path borrows from the pools while it reads a prompt (PagedModel::get_prompt_buffers).

@@ -87,7 +87,8 @@ bool PagedEngine::adapt_experts() {
     // its pool; choose_expert_swaps passes over the lent ones too
     const auto lacks_experts = [&](const PagedCard& card) {
         for (int64_t i = card.lb * n_expert; i < card.le * n_expert; ++i)
-            if (residency[(size_t) i] < 0 && !is_lent(i / n_expert, i % n_expert))
+            if (residency[(size_t) i] < 0 && facts_.expert_bytes[(size_t) (i / n_expert)] > 0 &&
+                !is_lent(i / n_expert, i % n_expert))
                 return true;
         return false;
     };
@@ -106,9 +107,11 @@ bool PagedEngine::adapt_experts() {
     const std::vector<strata::core::ExpertSwap> swaps = strata::core::choose_expert_swaps(
         usage, residency, (int64_t) (usage.size() / (size_t) n_expert), n_expert, facts_.adapt_min_gain,
         [this](int64_t l, int32_t e) { return is_lent(l, e); }, true);
-    const int moved = move_experts(swaps, facts_.adapt_swaps, "moving an expert into the GPU's pool: ");
-    if (moved < 0)
+    int moved = move_experts(swaps, facts_.adapt_swaps, "moving an expert into the GPU's pool: ");
+    const int lent = moved < 0 ? -1 : facts_.adapts_lent_experts ? adapt_lent_experts() : 0;
+    if (lent < 0)
         return false;
+    moved += lent;
     std::string err;
     add_routed_since_seen();
     const float decay = (float) std::pow(settings_.popularity_decay, (double) (steps_ - adapted_at_));
@@ -125,6 +128,28 @@ bool PagedEngine::adapt_experts() {
     return true;
 }
 
+int PagedEngine::adapt_lent_experts() {
+    int moved = 0;
+    for (PagedCard& card : cards_) {
+        if (card.lent.empty() || card.experts.is_landing())
+            continue;
+        const auto is_not_its_to_lend = [&](int64_t l, int32_t e) {
+            // (the residency table lacks the experts whose copies into the pool of the layer's own card still run)
+            return holder_[(size_t) l] != (int32_t) card.index ||
+                   model_.get_residency()[(size_t) (l * facts_.n_expert + e)] >= 0 ||
+                   get_card_of(l).experts.pool().find_expert({(int32_t) l, e}) != strata::core::no_page;
+        };
+        const std::vector<strata::core::ExpertSwap> swaps = strata::core::choose_expert_swaps(
+            model_.get_usage(), card.lent, facts_.n_layers, facts_.n_expert, facts_.adapt_min_gain, is_not_its_to_lend);
+        const int got = move_experts(swaps, std::min(facts_.adapt_swaps, card.refill_batch),
+                                     "moving an expert that a GPU lends: ", &card);
+        if (got < 0)
+            return -1;
+        moved += got;
+    }
+    return moved;
+}
+
 void PagedEngine::add_routed_since_seen() {
     const std::vector<float>& usage = model_.get_usage();
     std::vector<float>& routed = model_.routed_since_start;
@@ -132,7 +157,8 @@ void PagedEngine::add_routed_since_seen() {
         routed[i] += std::max(0.0f, usage[i] - seen_[i]);
 }
 
-int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what) {
+int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what,
+                              PagedCard* lender) {
     if (swaps.empty() || most <= 0)
         return 0;
     std::string err;
@@ -140,7 +166,7 @@ int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps
     if (!settings_.adapt_overlap) {
         for (size_t i = 0; i < swaps.size() && moved < most; ++i) {
             const strata::core::ExpertSwap& s = swaps[i];
-            PagedCard& card = get_card_of(s.layer);
+            PagedCard& card = lender != nullptr ? *lender : get_card_of(s.layer);
             // the holding card's device current: the eviction's copy-back (hooks_.leaving) reads its pages
             const strata::core::OnDevice on(card.dev);
             const int got = card.experts.replace({s.layer, s.out}, {s.layer, s.in}, err);
@@ -165,7 +191,7 @@ int PagedEngine::move_experts(const std::vector<strata::core::ExpertSwap>& swaps
     leaving_.emplace();
     for (size_t i = 0; i < swaps.size() && moved < most; ++i) {
         const strata::core::ExpertSwap& s = swaps[i];
-        PagedCard& card = get_card_of(s.layer);
+        PagedCard& card = lender != nullptr ? *lender : get_card_of(s.layer);
         moved += card.experts.claim({s.layer, s.out}, {s.layer, s.in}, claims[card.index]) ? 1 : 0;
     }
     const Clock::time_point t0 = Clock::now();
@@ -333,11 +359,8 @@ int PagedEngine::fill_round(uint64_t& wait_ms) {
     }
     if (!gpus_filled_ &&
         std::none_of(cards_.begin(), cards_.end(), [](const auto& card) { return card.experts.is_refill_wanted(); })) {
-        const std::vector<int32_t>& residency = model_.get_residency();
         if (!ram_placed_)
-            ram_.pages().stop_wanting_if([&](strata::core::ExpertKey k) {
-                return residency[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
-            });
+            ram_.pages().stop_wanting_if([&](strata::core::ExpertKey k) { return is_ram_copy_spare(k); });
         gpus_filled_ = true;
     }
     if (loaded == 0 && gpus_filled_ && ram_.pages().is_refill_wanted()) {   // the GPUs' first: hotter experts

@@ -272,6 +272,11 @@ private:
     /// Fills the pools with the experts pin_experts gave them, until none can take more, and publishes where they are;
     /// false (and `err`) when an expert failed to load.
     bool fill_placed(std::string& err);
+    /// Tells whether a GPU holds `k` for all that the model does, so that the RAM's pool need not.
+    bool is_ram_copy_spare(strata::core::ExpertKey k) {
+        return facts_.lends_for_prompts ? is_on_gpus(k)
+                                        : model_.get_residency()[(size_t) (k.layer * facts_.n_expert + k.expert)] >= 0;
+    }
     /// Tells whether a GPU's pool holds `k` now.
     bool is_on_gpus(strata::core::ExpertKey k) {
         return find_holder((size_t) (k.layer * facts_.n_expert + k.expert), model_.get_residency()) != nullptr;
@@ -492,7 +497,13 @@ private:
     /// residency tables at once and are copied back to RAM together, and the new ones are copied in on the card's
     /// own stream while the next steps run, entering the tables at land_moves.  Gets how many came in or were
     /// queued, or -1 (ERR printed, after `what`) when a copy failed.
-    int move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what);
+    /// `lender`: the card whose lent experts they are; null: each its layer's card's own.
+    int move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what,
+                     PagedCard* lender = nullptr);
+    /// Runs the adaptive tier's round for the experts the cards lend: those of other cards' layers routed to most that
+    /// no card holds take the places of the lent ones of their layer routed to least.  At most as many a card as its
+    /// link copies in the time of a refill, and none while the last round's still copy.  Gets how many moved, or -1.
+    int adapt_lent_experts();
     /// Puts the experts whose queued copies (move_experts) have ended into `card`'s residency table: those of every
     /// copy queued so far, waiting for them when `wait`.  False (ERR printed) when the copies failed.
     bool land_moves(PagedCard& card, bool wait);

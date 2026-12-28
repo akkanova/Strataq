@@ -403,10 +403,19 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_relu_expert_cpu STATIC src/common/kernels/cpu/relu_expert.cpp)
   target_link_libraries(strata_relu_expert_cpu PUBLIC strata_kernels_cpu strata_mxfp4_rows)
 
+  # a prompt's routed experts without a gate matrix on NVIDIA cards (elsewhere it takes none)
+  add_library(strata_staged_relu STATIC src/common/kernels/prefill/staged_relu_experts.cu)
+  target_link_libraries(strata_staged_relu PUBLIC strata_kernels strata_core ${_strata_gpu_runtime_target})
+  if(STRATA_ENABLE_CUDA)
+    target_compile_definitions(strata_staged_relu PRIVATE STRATA_PREFILL_MMQ=1)
+    target_link_libraries(strata_staged_relu PUBLIC strata_mmq)
+  endif()
+
   # Mistral 5 NemoChonk (src/models/nemochonk), whose engine is strata-nemochonk: its own kernels
   add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
               src/models/nemochonk/kernels/cuda/feed_forward.cu src/models/nemochonk/kernels/cuda/gdp.cu
-              src/models/nemochonk/kernels/cuda/residual.cu src/models/nemochonk/kernels/cuda/router.cu)
+              src/models/nemochonk/kernels/cuda/request.cu src/models/nemochonk/kernels/cuda/residual.cu
+              src/models/nemochonk/kernels/cuda/router.cu)
   target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
   if(STRATA_BUILD_TESTS)
@@ -419,10 +428,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     endforeach()
   endif()
   add_library(strata_nemochonk STATIC src/models/nemochonk/cpu_experts.cpp src/models/nemochonk/drafter.cpp
-              src/models/nemochonk/model.cpp src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
+              src/models/nemochonk/lent_experts.cpp src/models/nemochonk/model.cpp
+              src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_one_gpu
-                        strata_gemm)
+                        strata_gemm strata_staged_relu)
   add_executable(strata-nemochonk src/program/nemochonk_main.cpp)
   strata_utf8_manifest(strata-nemochonk)
   target_link_libraries(strata-nemochonk PRIVATE strata_nemochonk)
@@ -431,6 +441,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(nemochonk_layer_compare tests/nemochonk/layer_compare.cpp)
     target_include_directories(nemochonk_layer_compare PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(nemochonk_layer_compare PRIVATE strata_nemochonk ${_strata_gpu_runtime_target})
+    # the layers on one GPU against the same on two; needs a model
+    add_executable(nemochonk_split_compare tests/nemochonk/split_compare.cpp)
+    target_include_directories(nemochonk_split_compare PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(nemochonk_split_compare PRIVATE strata_nemochonk ${_strata_gpu_runtime_target})
+    # a model of random weights, to test and measure without the real one
+    add_executable(nemochonk_make_synthetic_model tests/nemochonk/make_synthetic_model.cpp)
+    target_link_libraries(nemochonk_make_synthetic_model PRIVATE strata_artifact)
   endif()
 
   # Muse Glimmer (src/models/glimmer), whose engine is strata-glimmer: its own kernels
@@ -1099,7 +1116,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # experts without a gate matrix (Mistral 5 NemoChonk's) against the same expert made of single products
   add_executable(relu_expert_parity src/common/kernels/relu_expert_parity.cpp)
   target_include_directories(relu_expert_parity PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(relu_expert_parity PRIVATE strata_gemm strata_relu_expert_cpu ${_strata_gpu_runtime_target})
+  target_link_libraries(relu_expert_parity PRIVATE strata_gemm strata_staged_relu strata_relu_expert_cpu
+                        ${_strata_gpu_runtime_target})
   add_test(NAME relu_expert_parity COMMAND relu_expert_parity)
   # the entries of a routed layer sorted by expert against a stable sort
   add_executable(expert_groups_parity src/common/kernels/expert_groups_parity.cpp)

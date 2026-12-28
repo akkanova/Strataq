@@ -426,3 +426,43 @@ Strataq has was tried on the nixos PC's RTX 3080 + RTX 3060 split (Qwen3.8 IQ3_S
 - **CPU prompt share** on one card, on against off: 3080 158/124 tok/s at 264 tokens, 443/291 at 1K, 666/561 at 2K;
   3060 45/26, 113/63, 172/123. It stays on. Short prompts on one card stay slow even so (1K tokens: 2.8 s on the 3080,
   9 s on the 3060); the cause is not known yet.
+
+## Mistral 5 Nano on that PC (27 December 2026)
+
+The PC now has a Ryzen 9 5900XT, whose RAM was read at 28 GB/s by 8 threads, and the RTX 3080 is on PCIe 4.0 x16
+(24 GB/s measured). The driver is 620.73.04.
+
+**These numbers are not the real model's.** They were measured with a stand-in of random weights, which
+`engine/tests/nemochonk/make_synthetic_model.cpp` writes: the real model's 40 layers, sizes and formats (MXFP4 experts,
+Q8_0 dense weights), and some experts more popular than others. Its answers mean nothing, its drafter never guesses
+right, and how often a real text needs a missing expert may differ. One start each, a 1,000-token prompt twice,
+200-token answers, no drafter, `--ram-mib 28000 --concurrent 1`:
+
+| | Prompt tok/s, first and second | Answer tok/s, first and second |
+| --- | ---: | ---: |
+| v0.3.0 (becb4ce80) on the 3080, with a workaround so that it starts | 71, 108 | 21, 31 |
+| Now, on the 3080 | 391, 1,019 | 34, 66 |
+| Now, on both cards (`--layer-split auto`) | 1,137, 1,427 | 60, 73 |
+
+A 4,000-token prompt after these read at 1,425 tok/s on the 3080 and 1,873 on both. The first request is slower because
+the cards still learn which experts are popular.
+
+Where the time went, and what changed:
+
+- **Prompts.** For every 128 tokens, the GPU read each missing expert over PCIe again. Now each expert that a chunk uses
+  is copied once (`prefill::StagedReluExperts`) and multiplied with all its tokens by llama.cpp's MMQ kernels.
+- **Missing experts in an answer.** The GPU stopped to read them over PCIe. But this model's routed experts take their
+  input from before the layer's mixer, so the CPU now computes them while the GPU runs the mixer and the shared expert.
+- **The second card.** With the layers split, the cards wait for each other: with layers 0-8 on the 3060
+  (`--layer-split 9`), a step takes 15.9 ms. With `--layer-split auto` the 3080 runs every layer, and the 3060 computes
+  the popular experts it holds (`LentExperts`) at the same time: 13.9 ms. Only 3 KB a token go over its slow link for each
+  layer. Qwen and DeepSeek lend experts too, but theirs do not follow the use
+  (`PagedModelFacts::adapts_lent_experts`): nobody has measured that.
+- **Learning the popular experts.** A prompt's experts now count like an answer's, and the pools take in up to 64
+  experts a round instead of 8 (`choose_adaption`).
+
+**What is left** of a step of one token on the 3080, by kernel: about 7 ms are the dense weights, 4.4 GB that are read
+for every token at some 660 GB/s, close to what the card's memory can do. Only the drafter gets around that, since a
+step reads them once for all of its tokens. Checking three guesses, a step took 22 ms on both cards, making the guesses
+included. So 100 tok/s need 2.2 tokens a step: 1.2 of 3 guesses right. The commit that added the drafter counted 39 to
+44% right in three chats on a Strix Halo.

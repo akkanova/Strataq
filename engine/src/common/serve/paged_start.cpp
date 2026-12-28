@@ -442,11 +442,13 @@ void say_gpu_pool(const std::string& program, const PagedCard& card, const CardP
     if (plan.gpu_mib >= 0 && ((uint64_t) plan.gpu_mib << 20) > plan.room + plan.weights)
         std::snprintf(capped, sizeof capped, "; --gpu-mib %lld asked for more than the GPU has room for",
                       (long long) plan.gpu_mib);
-    std::fprintf(stderr, "%s: the page pool of %s (layers %lld-%lld): %.2f GiB (of %.2f GiB it could take) beside "
+    const std::string layers =
+        card.le > card.lb ? "layers " + std::to_string(card.lb) + "-" + std::to_string(card.le - 1) : "no layers";
+    std::fprintf(stderr, "%s: the page pool of %s (%s): %.2f GiB (of %.2f GiB it could take) beside "
                          "%.2f GiB of dense weights, in chunks "
                          "of %.0f MiB%s, pages of %llu bytes, for the experts and the conversations, %lld tokens of it "
                          "kept for the conversations%s\n",
-                 program.c_str(), card.id.c_str(), (long long) card.lb, (long long) card.le - 1,
+                 program.c_str(), card.id.c_str(), layers.c_str(),
                  (double) pool.report().total.bytes / 1073741824.0, (double) plan.room / 1073741824.0,
                  (double) plan.weights / 1073741824.0,
                  (double) pool.chunk_bytes() / 1048576.0,

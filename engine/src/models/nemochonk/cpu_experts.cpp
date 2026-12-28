@@ -1,6 +1,7 @@
 // src/models/nemochonk/cpu_experts.cpp - see include/strata/models/nemochonk/cpu_experts.hpp.
 #include "strata/models/nemochonk/cpu_experts.hpp"
 
+#include "strata/base/gpu/on_device.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 
 #include <algorithm>
@@ -15,8 +16,8 @@ constexpr size_t kAtOnce = 8;   ///< the experts whose weights are held at once,
 
 }  // namespace
 
-bool CpuExperts::start(const Weights& weights, core::ExpertSource& source, int max_tokens, int device,
-                       std::string& err) {
+bool CpuExperts::start(const Weights& weights, core::ExpertSource& source, int max_tokens,
+                       const std::vector<int>& devices, std::string& err) {
     const Geometry& g = weights.geometry();
     n_expert_ = (int) g.n_expert;
     k_ = (int) g.n_expert_used;
@@ -30,23 +31,29 @@ bool CpuExperts::start(const Weights& weights, core::ExpertSource& source, int m
                                                 e.relu_limit, experts_[l], err))
             return false;
     }
-    if (!box_.init(kSlots, max_tokens, k_, dim_, false, err))
-        return false;
+    for (int device : devices) {
+        const core::OnDevice on(device);
+        ports_.push_back(std::make_unique<Port>());
+        if (!ports_.back()->box.init(kSlots, max_tokens, k_, dim_, false, err))
+            return false;
+        lane_.add(&ports_.back()->box);
+    }
     pool_ = std::make_unique<kernels::cpu::ExpertPool>();
-    lane_.add(&box_);
-    lane_.start([this](const models::LaneRequest& r, models::LaneAnswer& a) { serve(r, a); }, {}, device);
+    lane_.start([this](const models::LaneRequest& r, models::LaneAnswer& a) { serve(r, a); }, {}, devices.front());
     return true;
 }
 
-void CpuExperts::publish(int layer, const float* x, const int32_t* ids, const float* w, const int32_t* on_gpu,
-                         int n_tok, void* stream) {
-    ++seq_;
-    models::lane_publish(box_.device(seq_), x, (size_t) dim_, ids, nullptr, w, on_gpu, n_expert_, n_tok, k_, dim_,
-                         layer, 0, seq_, stream);
+void CpuExperts::publish(size_t stage, int layer, const float* x, const int32_t* ids, const float* w,
+                         const int32_t* on_gpu, int n_tok, void* stream) {
+    Port& port = *ports_[stage];
+    ++port.seq;
+    models::lane_publish(port.box.device(port.seq), x, (size_t) dim_, ids, nullptr, w, on_gpu, n_expert_, n_tok, k_,
+                         dim_, layer, 0, port.seq, stream);
 }
 
-void CpuExperts::add_answer(float* out, int n_tok, void* stream) {
-    models::lane_wait_add(box_.device(seq_), seq_, out, (size_t) dim_, n_tok, dim_, stream);
+void CpuExperts::add_answer(size_t stage, float* out, int n_tok, void* stream) {
+    const Port& port = *ports_[stage];
+    models::lane_wait_add(port.box.device(port.seq), port.seq, out, (size_t) dim_, n_tok, dim_, stream);
 }
 
 void CpuExperts::serve(const models::LaneRequest& r, models::LaneAnswer& answer) {
