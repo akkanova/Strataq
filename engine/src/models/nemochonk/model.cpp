@@ -4,6 +4,7 @@
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/common/kernels/bf16_gemv.hpp"
+#include "strata/common/kernels/spec_prob.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/common/kernels/prefill/moe_f16_relu.hpp"
@@ -34,7 +35,7 @@ Model::~Model() {
     const core::OnDevice on(device_);
     for (void* p : buffers_)
         core::gpu_free(p);
-    for (void* p : std::initializer_list<void*>{host_embeddings_, host_keep_, host_streams_, host_ids_, host_tables_})
+    for (void* p : std::initializer_list<void*>{host_embeddings_, host_keep_, host_streams_, host_ids_, host_guess_})
         core::gpu_host_free(p);
     core::gpu_event_destroy(sent_);
     core::gpu_event_destroy(routed_);
@@ -81,21 +82,16 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
                add_buffer(in.decay, n * (size_t) g.gdp_heads) &&
                add_buffer(in.beta, n * (size_t) (kGdpUpdates * g.gdp_heads));
     };
-    const auto add_table = [&](ExpertTable& table) {
-        return add_buffer(table.at, experts) && add_buffer(table.on_gpu, experts);
-    };
-    void *embeddings_on_gpu = nullptr, *keep_on_gpu = nullptr, *unused = nullptr;
+    void *embeddings_on_gpu = nullptr, *keep_on_gpu = nullptr, *guess_on_gpu = nullptr, *unused = nullptr;
     stream_ = core::gpu_stream_create();
     host_embeddings_ = (uint8_t*) core::gpu_host_alloc_mapped(T * weights_.get_embedding_bytes(), &embeddings_on_gpu);
     host_keep_ = (int32_t*) core::gpu_host_alloc_mapped(kWindowTokens * sizeof(int32_t), &keep_on_gpu);
     host_ids_ = (int32_t*) core::gpu_host_alloc_mapped(T * K * sizeof(int32_t), &unused);
-    host_tables_ = (uint8_t*) core::gpu_host_alloc_mapped(2 * experts * (sizeof(*step_experts_.at) + sizeof(int32_t)),
-                                                          &unused);
     routed_ = core::gpu_event_create();
     host_embeddings_on_gpu_ = (uint8_t*) embeddings_on_gpu;
     host_keep_on_gpu_ = (int32_t*) keep_on_gpu;
-    uint8_t *find = nullptr, *attend = nullptr, *expert = nullptr;
-    bool ok = stream_ && host_embeddings_ && host_keep_ && host_ids_ && host_tables_ && routed_ &&
+    uint8_t *find = nullptr, *attend = nullptr, *expert = nullptr, *draw = nullptr;
+    bool ok = stream_ && host_embeddings_ && host_keep_ && host_ids_ && routed_ &&
               add_buffer(row_ids_, T) &&
               add_buffer(streams_, T * (size_t) g.streams * N) && add_buffer(x_, T * N) &&
               add_buffer(routed_x_, T * N) && add_buffer(update_, T * N) && add_buffer(wide_, T * widest) &&
@@ -114,12 +110,21 @@ bool Model::load(const std::string& path, const std::string& drafter, int max_to
               add_buffer(groups_.entry, entries) && add_buffer(groups_.token, entries) &&
               add_buffer(groups_.count, 1) && add_buffer(groups_.tile_count, 1) &&
               add_buffer(groups_.tile, (size_t) kernels::count_most_tiles((int64_t) entries, g.n_expert)) &&
-              add_table(step_experts_) && add_table(prompt_experts_) &&
+              add_buffer(step_experts_.at, 3 * experts) &&
               add_buffer(window_routes_, g.layers.size() * (size_t) kWindowTokens * K);
     if (weights_.drafter())
         ok = ok && add_buffer(window_hidden_, (size_t) kWindowTokens * N) && add_buffer(hidden_, (T + 1) * N) &&
-             add_buffer(joined_, T * N) && add_buffer(guess_, 1) &&
-             add_buffer(draft_routes_, (size_t) kWindowTokens * K);
+             add_buffer(joined_, T * N) &&
+             (host_guess_ = (Guess*) core::gpu_host_alloc_mapped(sizeof(Guess), &guess_on_gpu)) &&
+             add_buffer(draft_routes_, (size_t) kDraftRoutes * K) &&
+             add_buffer(draft_lists_, (size_t) (kDraftRoutes * core::kSpecQStride)) &&
+             add_buffer(draw, kernels::coupled_draft_scratch_bytes((int) g.n_vocab));
+    draw_scratch_ = draw;
+    guess_ = (Guess*) guess_on_gpu;
+    // (one block, which set_expert_places copies at once)
+    prompt_experts_.at = step_experts_.at + experts;
+    step_experts_.on_gpu = (int32_t*) (prompt_experts_.at + experts);
+    prompt_experts_.on_gpu = step_experts_.on_gpu + experts;
     find_scratch_ = find;
     attend_scratch_ = attend;
     expert_scratch_ = expert;
@@ -189,13 +194,14 @@ void Model::prepare_prompt_products() {
 bool Model::set_expert_places(std::vector<prefill::ExpertPlace> places, std::string& err, std::vector<uint8_t> lent) {
     const Geometry& g = geometry();
     const core::OnDevice on(device_);
-    const size_t E = (size_t) g.n_expert, layers = g.layers.size() + (weights_.drafter() != nullptr), n = layers * E;
+    const size_t E = (size_t) g.n_expert, layers = g.layers.size() + 1, n = layers * E;   // (the drafter's too)
     places_ = std::move(places);
     places_.resize(n);
     lent.resize(n);
-    const auto fill = [&](ExpertTable& table, uint8_t* host, auto&& is_gpus) {
-        auto* const at = (unsigned long long*) host;
-        auto* const on_gpu = (int32_t*) (at + n);
+    host_tables_.resize(3 * n);
+    const auto fill = [&](ExpertTable& table, auto&& is_gpus) {
+        unsigned long long* const at = host_tables_.data() + (table.at - step_experts_.at);
+        int32_t* const on_gpu = (int32_t*) (host_tables_.data() + 2 * n) + (table.on_gpu - step_experts_.on_gpu);
         table.lacks.assign(g.layers.size() + 1, false);
         table.needs_cpu = table.lacks;
         for (size_t l = 0; l < layers; ++l) {
@@ -210,14 +216,12 @@ bool Model::set_expert_places(std::vector<prefill::ExpertPlace> places, std::str
             table.lacks[l] = own < E;
             table.needs_cpu[l] = own + others < E;
         }
-        const size_t at_bytes = n * sizeof(*at), on_gpu_bytes = n * sizeof(*on_gpu);
-        return core::gpu_copy_2d_async(table.at, at_bytes, at, at_bytes, at_bytes, 1, stream_) &&
-               core::gpu_copy_2d_async(table.on_gpu, on_gpu_bytes, on_gpu, on_gpu_bytes, on_gpu_bytes, 1, stream_);
     };
-    // (the wait is for the last call's copies out of host_tables_; the next run finds these before it on the stream)
-    if (wait() && fill(prompt_experts_, host_tables_, [](const prefill::ExpertPlace&) { return true; }) &&
-        fill(step_experts_, host_tables_ + n * (sizeof(*step_experts_.at) + sizeof(int32_t)),
-             [&](const prefill::ExpertPlace& p) { return !(p.in_ram && cpu_takes_ram_); }))
+    fill(prompt_experts_, [](const prefill::ExpertPlace&) { return true; });
+    fill(step_experts_, [&](const prefill::ExpertPlace& p) { return !(p.in_ram && cpu_takes_ram_); });
+    // (without a wait for the queued work, after which the tables change)
+    if (table_uploads_.h2d(step_experts_.at, host_tables_.data(), host_tables_.size() * sizeof(host_tables_[0]),
+                           (cudaStream_t) stream_) == cudaSuccess)
         return true;
     err = "the table of the experts' places could not be written";
     return false;
@@ -455,8 +459,11 @@ void Model::run_staged_experts(const MoeWeights& w, size_t layer, int n) {
         core::gpu_memset_async(expert_out_, 0, (size_t) (n * K) * latent * sizeof(float), stream_);
     core::gpu_event_synchronize(routed_);
     prompt_uses_.resize(places_.size());
-    for (int i = 0; i < n * K; ++i)
-        prompt_uses_[first + (size_t) host_ids_[i]] += 1.0f;
+    float weight = 1.0f;
+    for (int i = n * K - 1; i >= 0; --i) {
+        prompt_uses_[first + (size_t) host_ids_[i]] += weight;
+        weight *= i % K == 0 ? use_decay_ : 1.0f;
+    }
     if (LentExperts* const lender = find_lender(layer))
         lender->compute(layer, n, host_ids_);
     staged_experts_.run(w.expert, host_ids_, n, K, &places_[first], (int) g.n_expert, latent_, expert_out_, stream_);
@@ -487,7 +494,7 @@ void Model::run_grouped_experts(const MoeWeights& w, size_t layer, int n, const 
             kernels::native_expert_grouped(w.expert, groups_.expert, groups_.start, groups_.count, groups_.entry,
                                            groups_.token, std::min((int64_t) entries, g.n_expert), entries,
                                            x_q8_ + (size_t) t * (size_t) latent / 32 * kQ81Block, expert_scratch_,
-                                           expert_out_, stream_);
+                                           expert_out_, stream_, kExpertsAtOnce);
         kernels::native_moe_combine_multi(expert_out_, expert_weights_ + (size_t) t * K, nullptr,
                                           mixed_ + (size_t) t * (size_t) latent, latent, K, rows, stream_);
     }

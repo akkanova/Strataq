@@ -56,6 +56,10 @@ using Clock = std::chrono::steady_clock;
 /// The free bytes beyond the pages kept for --tokens-min above which a card's pool makes the adaptive tier run a round
 /// every decode step instead of every --adapt-every steps: experts the conversations use then come in sooner.
 constexpr uint64_t kEveryStepFreeBytes = 1ull << 30;
+/// The decode steps from one time that the adaptive tier tells the pools which experts the last step used to the next.
+/// The pools need it only to choose what a growing conversation evicts, and it takes 1.1 ms (620 experts of Mistral 5
+/// Nano, Ryzen 9 5900XT).
+constexpr int64_t kNoteUsesEvery = 4;
 /// The RAM (and Windows commit room) that the RAM's pool leaves free when it grows, for the engine's later
 /// allocations and for other programs.  A guess, not a measurement: a start that left 0.8 GiB of the commit limit
 /// served, and one that left 0.1 GiB failed on its next allocation.
@@ -489,22 +493,45 @@ private:
     /// layer when they beat it by --adapt-min-gain routings.  The routing counts then decay by
     /// settings_.popularity_decay per step.  False (ERR printed) when a copy failed.
     bool adapt_experts();
+    /// Runs the round that decode_step left for the next step (PagedModelFacts::adapts_while_guessing), if any; false
+    /// (and `err`) when it or an earlier one failed.
+    bool adapt_if_due(std::string& err);
+    /// Gets the swaps a round would make between the experts without a slot in `slots` (per layer * n_expert + expert)
+    /// and those with one, by the model's facts: choose_expert_swaps or, at most `most`, choose_swaps_across_layers.
+    std::vector<strata::core::ExpertSwap> choose_swaps(
+        const std::vector<int32_t>& slots, int most,
+        const std::function<bool(int64_t, int32_t)>& held_elsewhere, bool unpaired) const;
     /// Adds the routings the model's usage counts gained since seen_ to PagedModel::routed_since_start; called before
     /// the counts decay and when the engine stops.
     void add_routed_since_seen();
-    /// Moves experts into the GPUs' pools as `swaps` say (in order, at most `most` of them; ExpertSwap::out -1: into
-    /// free pages only).  With adapt-overlap each card's come in one batch: the experts they replace leave the
-    /// residency tables at once and are copied back to RAM together, and the new ones are copied in on the card's
-    /// own stream while the next steps run, entering the tables at land_moves.  Gets how many came in or were
-    /// queued, or -1 (ERR printed, after `what`) when a copy failed.
-    /// `lender`: the card whose lent experts they are; null: each its layer's card's own.
-    int move_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, const char* what,
-                     PagedCard* lender = nullptr);
-    /// Runs the adaptive tier's round for the experts the cards lend: those of other cards' layers routed to most that
-    /// no card holds take the places of the lent ones of their layer routed to least.  At most as many a card as its
-    /// link copies in the time of a refill, and none while the last round's still copy.  Gets how many moved, or -1.
-    int adapt_lent_experts();
-    /// Puts the experts whose queued copies (move_experts) have ended into `card`'s residency table: those of every
+    /// Per card: the pages its pool set aside for experts that are to come in.
+    using Claims = std::vector<std::vector<strata::core::ExpertPages::Claim>>;
+    /// Has the pools take experts in as `swaps` say (in order, at most `most` of them; ExpertSwap::out -1: into free
+    /// pages only): with adapt-overlap it sets pages aside in `claims` for land_claims to fill, else it copies them at
+    /// once.  `lender`: the card whose lent experts they are; null: each its layer's card's own.  Gets how many, or -1
+    /// (ERR printed) when a copy failed.
+    int claim_experts(const std::vector<strata::core::ExpertSwap>& swaps, int most, PagedCard* lender, Claims& claims);
+    /// Runs the adaptive tier's round for the experts the cards lend (claim_experts): those of other cards' layers
+    /// routed to most that no card holds take the places of the lent ones routed to least.  At most as many a card as
+    /// its link copies in the time of a refill, and none while its last round's still copy.
+    int claim_lent_experts(Claims& claims);
+    /// Adds to leaving_ the experts that the next rounds will likely replace, --adapt-swaps a card with `claims`, so
+    /// that RAM has them when they leave.  A step that needs an expert which left just before it would wait for the
+    /// copies back (6 ms on average with an RTX 3060 at PCIe 3.0 x4).
+    void copy_back_ahead(const Claims& claims);
+    /// Tells whether an expert that leaves `card`'s pool is copied to RAM.
+    bool is_copied_back(const PagedCard& card) const {
+        return !ram_placed_ && strata::core::is_copy_back_worth(
+                                   get_copy_back_gain_for(settings_.copy_back, card.copy_back_gain), lending_);
+    }
+    /// Fills `claims` in one batch for all cards: the experts they replace leave the residency tables at once and are
+    /// copied back to RAM together, and the new ones are copied in on their card's own stream while the next steps run,
+    /// entering the tables at land_moves.  (A batch for each card would wait for the other's: the copies back take RAM
+    /// pages that the copies in read.)  False (ERR printed) when a copy failed.
+    bool land_claims(const Claims& claims);
+    /// Tells whether a GPU's pool holds an expert or has pages for it, also when no residency table has it yet.
+    bool is_claimed(int64_t layer, int32_t expert) const;
+    /// Puts the experts whose queued copies (land_claims) have ended into `card`'s residency table: those of every
     /// copy queued so far, waiting for them when `wait`.  False (ERR printed) when the copies failed.
     bool land_moves(PagedCard& card, bool wait);
     /// Copies `n` experts into `card`'s pages (keys[i] to slot slots[i]) from the RAM's pool, or from the SSD through
@@ -671,7 +698,10 @@ private:
     /// The tokens written since steer_drafter's last switch while is_drafter_wanted disagreed with
     /// settings_.drafter, and the count at which it switches
     int64_t drafter_disagreed_ = 0, drafter_switch_at_ = kAutoDrafterDebounceTokens;
+    bool adapt_due_ = false;           ///< the last step's round waits for the next step (adapt_if_due)
+    bool adapt_failed_ = false;        ///< such a round failed
     int64_t adapted_at_ = 0;           ///< steps_ at adapt_experts' last round
+    int64_t noted_at_ = 0;             ///< steps_ when adapt_experts last told the pools which experts were used
     /// The drafts' confidence cuts and limits a request starts with: the model's, with settings_' percents
     strata::spec::DraftLimits draft_limits_;
     /// The GPUs' part of the start-up fill is over: the RAM's pool has stopped wanting the experts they took, and
@@ -701,16 +731,16 @@ private:
     double adapt_ms_ = 0;              ///< the time those took, with update_room's
     int64_t copied_back_ = 0;          ///< the experts the GPU's pool evicted that were copied to RAM, since then
     double copy_back_ms_ = 0;          ///< the time the copies back took (all evictions', failed copies too)
-    /// Per card, the stream its moves' copies run on with adapt-overlap (move_experts; null until the first)
+    /// Per card, the stream its moves' copies run on with adapt-overlap (land_claims; null until the first)
     std::vector<void*> move_streams_;
     /// Monotonic generation of async move-stream operations touching RAM (keep_copies D2H, copy_experts H2D) and the
     /// highest generation known to have completed on all move streams.
     std::atomic<uint64_t> ram_move_gen_{0};
     std::atomic<uint64_t> ram_move_synced_{0};
     std::mutex wait_ram_mu_;
-    /// While move_experts claims pages with adapt-overlap: the experts leaving the pools then, whose copy back to RAM
-    /// it makes as one batch (its card's index with each)
-    std::optional<std::vector<std::pair<strata::core::RamExperts::Leaving, size_t>>> leaving_;
+    /// While claim_experts claims pages with adapt-overlap: the experts leaving the pools then, whose copies back to
+    /// RAM land_claims makes as one batch
+    std::optional<std::vector<strata::core::RamExperts::Leaving>> leaving_;
     /// Per card: its pool's last growth stopped where the GPU's dedicated memory ended (resize_gpu), for the Memory
     /// panel to offer shared memory.
     std::vector<bool> dedicated_full_;

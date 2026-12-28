@@ -147,6 +147,13 @@ struct PagedModelFacts {
     bool lends_for_prompts = false;
     /// The adaptive tier also swaps the experts that the cards lend (measured for Mistral 5 Nano only).
     bool adapts_lent_experts = false;
+    /// propose runs while_guessing, in which the adaptive tier then does its round (with swaps_across_layers, so that
+    /// it moves none of the drafter's experts, and without pipeline stages).  Such a model's publish_residency changes
+    /// the experts' places for the work queued after it, not for the guess that is being computed.
+    bool adapts_while_guessing = false;
+    /// The adaptive tier lets an expert take the place of one of another layer (choose_swaps_across_layers): one
+    /// card runs all layers, and all experts have the same size.
+    bool swaps_across_layers = false;
 };
 
 /// The memory a prompt path borrows from the pools while it reads a prompt (PagedModel::get_prompt_buffers).
@@ -419,6 +426,9 @@ public:
     /// and receives the proposal's confidences.
     virtual int propose(PagedPart& last, int session, int32_t token, int64_t pos, int n, int32_t* out,
                         std::string& err, strata::spec::DraftContext* draft) = 0;
+    /// The engine's work between two steps, for propose to run while the GPU computes its first guess
+    /// (PagedModelFacts::adapts_while_guessing); the engine does it itself before a step without guesses.
+    std::function<void()> while_guessing;
     /// Loads (`on`) or gives back the drafter's weights; false (and `err`) when loading failed.
     virtual bool switch_drafter(bool on, std::string& err) = 0;
     /// Sets which drafts the verify rows of sampled requests keep from the next step on (draft_rule.hpp).

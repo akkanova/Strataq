@@ -91,7 +91,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
                                         std::string& err) {
             return copy_experts(c, keys, slots, n, move_streams_[c.index], err);
         };
-        hooks.before_reuse = [this, &c = card] { (void) land_moves(c, true); };
+        hooks.before_reuse = [this, &c = card](strata::core::ExpertKey) { (void) land_moves(c, true); };
         // an expert of another card's layers goes to the card's `lent`, not to the residency table its layer's card
         // reads; an evicted one leaves whichever holds it.  A drafter's expert (a layer from n_layers on) is its card's.
         hooks.moved = [this, &c = card](strata::core::ExpertKey key, int32_t slot) {
@@ -102,12 +102,10 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
             residency_changed_ = true;   // (a model may keep a copy of `lent` too)
         };
         hooks.leaving = [this, &c = card](strata::core::ExpertKey key, const uint8_t* bytes) {
-            if (ram_.use_if_held(key) || ram_placed_ ||
-                !strata::core::is_copy_back_worth(get_copy_back_gain_for(settings_.copy_back, c.copy_back_gain),
-                                                  lending_))
+            if (ram_.use_if_held(key) || !is_copied_back(c))
                 return;
             if (leaving_) {
-                leaving_->push_back({{key, bytes}, c.index});
+                leaving_->push_back({key, bytes, c.dev, move_streams_[c.index]});
                 return;
             }
             const Clock::time_point t0 = Clock::now();
@@ -121,7 +119,13 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
     }
     move_streams_.assign(cards_.size(), nullptr);
     ram_.set_before_reuse([this] { wait_ram_readers(); });
-    ram_.set_gpu_residency(&model_.get_residency());
+    ram_.set_gpu_check([this](strata::core::ExpertKey k) { return is_ram_copy_spare(k); });
+    model_.while_guessing = [this] {
+        const double before = pages_ms_;
+        std::string err;
+        (void) adapt_if_due(err);   // (the step's run tells)
+        draft_ms_ -= pages_ms_ - before;   // (propose's time includes it)
+    };
 }
 
 PagedEngine::~PagedEngine() {
@@ -133,7 +137,8 @@ PagedEngine::~PagedEngine() {
             strata::core::gpu_stream_destroy(stream);
         }
     ram_.set_before_reuse(nullptr);
-    ram_.set_gpu_residency(nullptr);
+    ram_.set_gpu_check(nullptr);
+    model_.while_guessing = nullptr;
     model_.set_expert_room(nullptr);
     protocol_.set_hooks({});
     for (const Paused& p : paused_)
@@ -790,8 +795,9 @@ bool PagedEngine::decode_step() {
     strata::core::progress_beat();
     if (!steer_drafter(written))
         return false;
+    adapt_due_ = facts_.adapts_while_guessing && is_model_drafting() && !filling_since_;
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
-        [&] { return adapt_experts() && (!filling_since_ || fill_experts()) && admit_claims(); });
+        [&] { return (adapt_due_ || adapt_experts()) && (!filling_since_ || fill_experts()) && admit_claims(); });
     if (settings_.step_profile)
         say("step-profile rows=%d draft=%.3f verify=%.3f commit=%.3f pages=%.3f total=%.3f ms\n",
             step_rows_, draft_ms_, verify_ms_, commit_ms_, pages_ms_, get_ms_since(started));
@@ -922,6 +928,8 @@ strata::spec::StepModel PagedEngine::get_step_model() {
     };
     model.run = [this](const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
                        std::string& err) {
+        if (!adapt_if_due(err))
+            return false;
         count_step_rows(rows);
         std::vector<const std::vector<int32_t>*> histories;
         histories.reserve(rows.size());

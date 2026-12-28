@@ -53,8 +53,11 @@ struct ProgramOptions {
     int batch = 0;                 ///< --batch
     int64_t gpu_experts = -1;      ///< --expert-cache: the most experts in the GPU's pool; -1: as many as fit
     // --adapt-every, --adapt-swaps, --adapt-min-gain, --adapt-decay; below 0: choose_adaption's
-    int adapt_every = 4, adapt_swaps = -1;
+    int adapt_every = -1, adapt_swaps = -1;
     float adapt_min_gain = -1, adapt_decay = -1;
+    bool swaps_across_layers = false;   ///< PagedModelFacts::swaps_across_layers, by choose_adaption
+    /// Gets the factor by which each token lets the counts of the experts' uses fade.
+    float get_use_decay() const { return std::pow(adapt_decay, 0.25f); }
     /// --layer-split: the first layer of each GPU after the first; or auto: the last GPU runs all layers and the others
     /// lend it experts, or if they cannot, a cut chosen by their memory; empty: one GPU
     std::string layer_split;
@@ -353,6 +356,11 @@ public:
         facts.adapt_decay = o.adapt_decay;
         facts.row_bytes = (uint64_t) g.n_embd * sizeof(float);
         facts.lends_for_prompts = facts.adapts_lent_experts = true;
+        std::vector<uint64_t> sizes = facts.expert_bytes;
+        std::erase(sizes, 0);
+        facts.swaps_across_layers = o.swaps_across_layers && stages.size() == 1 && !sizes.empty() &&
+                                    std::count(sizes.begin(), sizes.end(), sizes[0]) == (ptrdiff_t) sizes.size();
+        facts.adapts_while_guessing = facts.swaps_across_layers;
         if (!lent.empty())
             facts.split_ranking = get_pool_ranking();
         facts.drafter_start = "--mtp FILE.gguf";
@@ -543,6 +551,7 @@ public:
     int propose(serve::PagedPart& last, int session, int32_t token, int64_t pos, int n, int32_t* out,
                 std::string& err, spec::DraftContext* draft) override;
     bool switch_drafter(bool on, std::string& err) override;
+    void set_draft_rule(kernels::DraftRule rule) override { sampler().set_draft_rule(rule); }
     int get_experts_per_token() const override { return (int) all_.geometry().n_expert_used; }
     void describe(Json& info) const override {
         info.add("engine", STRATA_VERSION).add("kv", facts.kv_quantization)
@@ -739,26 +748,27 @@ bool PagedNemoChonk::keep_rows(const std::vector<spec::StepRow>& rows, const std
     return true;   // (wait_state waits)
 }
 
-int PagedNemoChonk::propose(serve::PagedPart& last, int, int32_t token, int64_t pos, int n, int32_t* out,
+int PagedNemoChonk::propose(serve::PagedPart& last, int session, int32_t token, int64_t pos, int n, int32_t* out,
                             std::string& err, spec::DraftContext* draft) {
     if (n <= 0)
         return 0;
-    std::vector<int32_t> experts;
     const Part& p = static_cast<Part&>(last);
     const auto keep = [&](int i, float probability) {
         if (draft && draft->probs)
             draft->probs[i] = probability;
         return !draft || draft->keep_draft(i, probability);
     };
-    const int got = get_last().draft(p.state, token, pos, std::min(n, kWindowTokens - 1), p.census.get_vocabulary(),
-                                     out, keep, experts);
+    Model& m = get_last();
+    const bool draws = sampler().wants_drawn_drafts(session);
+    const int before = m.count_drafted();
+    const int got = m.draft(p.state, token, pos, std::min(n, kWindowTokens - 1), p.census.get_vocabulary(), out, keep,
+                            while_guessing, draws ? &sampler().get_sampling(session) : nullptr);
     if (got < 0) {
         err = "the GPU failed while the drafter guessed";
         return -1;
     }
-    if (!usage_.empty())   // (so that the adaptive tier brings in those it uses)
-        for (int32_t e : experts)
-            usage_[(size_t) (facts.n_layers * facts.n_expert + e)] += 1.0f;
+    if (draws && got > 0)
+        sampler().set_draft_lists(session, pos, {out, out + got}, m.get_draft_lists(before));
     return got;
 }
 
@@ -778,10 +788,12 @@ bool PagedNemoChonk::switch_drafter(bool on, std::string&) {
     return true;
 }
 
-/// Counts the experts that the step's first `n_rows` rows used, for the adaptive tier.
+/// Counts the experts that the step's first `n_rows` rows and its guesses used, for the adaptive tier.
 void PagedNemoChonk::count_uses(size_t n_rows) {
-    if (usage_.empty())
+    if (!get_last().take_draft_routes(routes_) || usage_.empty())
         return;
+    for (const int32_t expert : routes_)
+        usage_[(size_t) (facts.n_layers * facts.n_expert + expert)] += 1.0f;
     const size_t K = (size_t) all_.geometry().n_expert_used;
     for (const Model& m : stages_) {
         if (!m.copy_window_routes(routes_))
@@ -796,19 +808,14 @@ void PagedNemoChonk::count_uses(size_t n_rows) {
 }
 
 void PagedNemoChonk::count_prompt_uses(int64_t n) {
-    std::vector<float> uses(usage_.size());
+    const float left = std::pow(o_.get_use_decay(), (float) n);
     for (Model& m : stages_) {
-        const std::vector<float> own = m.take_prompt_uses();
-        for (size_t i = 0; i < std::min(own.size(), uses.size()); ++i)
-            uses[i] += own[i];
+        const std::vector<float> uses = m.take_prompt_uses();
+        const size_t E = (size_t) facts.n_expert, first = (size_t) m.layers().first * E,
+                     end = std::min({(size_t) m.layers().end * E, uses.size(), usage_.size()});
+        for (size_t i = first; i < end; ++i)
+            usage_[i] = usage_[i] * left + uses[i];
     }
-    if (std::all_of(uses.begin(), uses.end(), [](float u) { return u == 0; }))
-        return;
-    // n steps that each used an expert with the prompt's average frequency, the earlier ones fading
-    const float decay = std::pow(o_.adapt_decay, 0.25f), left = std::pow(decay, (float) n),
-                weight = decay < 1 ? (1 - left) / ((1 - decay) * (float) n) : 1;
-    for (size_t i = 0; i < (size_t) (facts.n_layers * facts.n_expert); ++i)
-        usage_[i] = usage_[i] * left + uses[i] * weight;
 }
 
 // The state beside the pages: the position and the restore points, each its position, whether it is shared, its last
@@ -1035,11 +1042,14 @@ bool open_card_pool(const PagedNemoChonk& model, uint64_t weights, const PagedSe
 
 /// Chooses how the GPUs' pools follow the experts in use, where the options do not say.
 void choose_adaption(bool counts_prompts, ProgramOptions& o) {
-    // Beside a separate GPU each missing expert costs a step 0.12 ms, so the pools soon take in what a prompt used
-    // (which only Model's staged experts count) and remember it for some 200 tokens.  With random weights and an RTX
-    // 3080 and 3060, the CPU computed 3% of the experts so and 18% with the other values, a Strix Halo's.
-    const int swaps = counts_prompts ? 64 : 8;
-    const float min_gain = counts_prompts ? 6.0f : 1.5f, decay = counts_prompts ? 0.986f : 0.7f;
+    // Beside a separate GPU each missing expert costs a step 0.12 ms, and a text uses its experts in bursts: the counts
+    // halve every 16 steps, and every step up to 64 experts trade places, of any layers.  In eight chats on an RTX 3080
+    // and 3060 the CPU so computed 37 to 118 of a step's 640 experts, and 97 to 251 when the counts halved every 197
+    // steps and experts stayed within their layer.  The other values were a Strix Halo's.
+    const int every = counts_prompts ? 1 : 4, swaps = counts_prompts ? 64 : 8;
+    const float min_gain = counts_prompts ? 1.0f : 1.5f, decay = counts_prompts ? 0.841f : 0.7f;
+    o.swaps_across_layers = counts_prompts;
+    o.adapt_every = o.adapt_every < 0 ? every : o.adapt_every;
     o.adapt_swaps = o.adapt_swaps < 0 ? swaps : o.adapt_swaps;
     o.adapt_min_gain = o.adapt_min_gain < 0 ? min_gain : o.adapt_min_gain;
     o.adapt_decay = o.adapt_decay < 0 ? decay : o.adapt_decay;
@@ -1162,8 +1172,10 @@ int run_paged_engine(int argc, char** argv) {
                               err) ||
         !cpu.start(all, ram, std::max(o.prompt_tokens, kWindowTokens), devices, err))
         return fail(err);
-    for (size_t s = 0; s < stages.size(); ++s)
+    for (size_t s = 0; s < stages.size(); ++s) {
         stages[s].set_cpu_experts(&cpu, s, cpu_takes_ram);
+        stages[s].set_use_decay(o.get_use_decay());
+    }
     return serve::serve_paged_model(paged, cards, ram, settings);
 }
 

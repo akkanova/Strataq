@@ -64,7 +64,8 @@ public:
         std::function<bool(const ExpertKey* keys, const int32_t* firsts, size_t n, std::string& err)> queue;
         /// Called before an expert's pages go to another use or move (an eviction, a move for a lend or a shrink, a
         /// replacement), so that the engine can first end the queued copies that read or write pages; may be empty.
-        std::function<void()> before_reuse;
+        /// `gone`: the expert in them; layer -1: any pages.
+        std::function<void(ExpertKey gone)> before_reuse;
     };
 
     /// Makes the pool over `cache`'s arena (open, with uniform slots of the page size and no expert yet), which is
@@ -200,9 +201,9 @@ private:
     int32_t take_pages(ExpertKey gone, ExpertKey key);
     /// Tells the engine where the claimed expert is, its bytes in place.
     void announce(const Claim& claim);
-    void before_reuse() const {
+    void before_reuse(ExpertKey gone = {-1, -1}) const {
         if (hooks_.before_reuse)
-            hooks_.before_reuse();
+            hooks_.before_reuse(gone);
     }
     size_t index_of(ExpertKey key) const { return (size_t) key.layer * (size_t) n_expert_ + (size_t) key.expert; }
     /// Gets the clock time that stands for the last use of the expert of rank `rank`.

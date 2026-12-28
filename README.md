@@ -323,9 +323,9 @@ RAM for the model, wrote 5 to 8 tokens/s without the drafter; with the whole mod
 with it. The other packs on the Get models page are untested. It cannot read pictures yet.
 
 It runs on one or several graphics cards. With several NVIDIA cards (**GPUs** `0,1` in the model configuration), the
-last one runs the model and the others hold popular experts and compute them for it, so list the fastest card last. On
-NVIDIA cards only its speed was measured so far, with a stand-in model of random weights:
-[ENGINE_NOTES_RTX_3000.md](docs/ENGINE_NOTES_RTX_3000.md#mistral-5-nano-on-that-pc-27-december-2026).
+last one runs the model and the others hold popular experts and compute them for it, so list the fastest card last. A PC
+with an RTX 3060 (12 GB), an RTX 3080 (20 GB) and 46 GB of RAM wrote 61 to 82 tokens/s with the drafter:
+[ENGINE_NOTES_RTX_3000.md](docs/ENGINE_NOTES_RTX_3000.md#mistral-5-nano-on-that-pc-27-and-28-december-2026).
 
 ### Muse Glimmer 1.5 (preview)
 

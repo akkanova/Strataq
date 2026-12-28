@@ -427,10 +427,50 @@ Strataq has was tried on the nixos PC's RTX 3080 + RTX 3060 split (Qwen3.8 IQ3_S
   3060 45/26, 113/63, 172/123. It stays on. Short prompts on one card stay slow even so (1K tokens: 2.8 s on the 3080,
   9 s on the 3060); the cause is not known yet.
 
-## Mistral 5 Nano on that PC (27 December 2026)
+## Mistral 5 Nano on that PC (27 and 28 December 2026)
 
 The PC now has a Ryzen 9 5900XT, whose RAM was read at 28 GB/s by 8 threads, and the RTX 3080 is on PCIe 4.0 x16
 (24 GB/s measured). The driver is 620.73.04.
+
+### The real model on both cards
+
+`Mistral-5-Nano-95B-A7B-Unbound-MXFP4_MOE-F32` (its dense weights loaded as 8 bits) with its drafter. Eight chats,
+300-token answers at temperature 1, one start each,
+`--layer-split auto --draft-rule speculative --ram-mib 30720 --vram-reserve-mib 1024`. The desktop was in use and took
+3 GB of the 3080. Before is commit dd6ecb895:
+
+| Chat (tokens of its prompt) | Answer tok/s, before | Now | Experts a step on the CPU, before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Code (38, the first after the start) | 54 | 61 | 215 | 135 |
+| A recipe (29) | 56 | 65 | 160 | 80 |
+| A document (4,366) | 64 | 74 | 94 | 62 |
+| German (33) | 57 | 67 | 103 | 43 |
+| A story (32) | 60 | 77 | 83 | 40 |
+| C++ file (1,766) | 61 | 76 | 118 | 85 |
+| Tips (32) | 61 | 72 | 143 | 63 |
+| TypeScript file (2,297) | 69 | 82 | 91 | 64 |
+| **All** | **60** | **71** | | |
+
+A second run of five of the chats gave 75 tok/s. Repeated runs differ by some 5%, as the answers do. Prompts of 1,766
+to 4,366 tokens were read at 1,060 to 1,250 tok/s before and now. What changed:
+
+- **Which experts the cards hold.** A real text uses its experts in bursts, which the stand-in below does not. So the
+  counts of their uses now halve every 16 steps instead of 197, the pools change every step, and an expert may take the
+  place of one of another layer (`choose_swaps_across_layers`).
+- **Waits for copies.** The guess of the drafter was copied to RAM behind the experts that were leaving the 3080, which
+  took 2 ms a step; the GPU now writes it to RAM itself. The CPU waited 6 ms for an expert that had just left the 3060,
+  about every fifth step; experts that will soon leave are now copied to RAM ahead (`copy_back_ahead`). And the two
+  cards' experts move in one batch, where the second batch used to wait for the first.
+- **Moving experts while the drafter guesses** (`PagedModelFacts::adapts_while_guessing`), as the CPU is free then.
+- **`--draft-rule speculative`**, which this model ignored: the drafter now draws its guesses, and they are judged with
+  the chances it gave them. That kept 45% of the guesses instead of 42%, with answers drawn from the same distribution.
+
+Of a 27 ms step, 21 to 22 ms check the guesses, 2.5 ms make them and 2.5 ms move experts, partly at the same time. In
+most layers the 3080 sets the pace, most of all with its dense weights. In about a quarter of them it waits for the CPU,
+which reads each missing expert from RAM (0.12 ms). **This PC's RAM runs at 2133 MT/s though its modules are made for
+3200**: their profile (XMP) is off in the BIOS. What it would bring was not measured.
+
+### A stand-in of random weights
 
 **These numbers are not the real model's.** They were measured with a stand-in of random weights, which
 `engine/tests/nemochonk/make_synthetic_model.cpp` writes: the real model's 40 layers, sizes and formats (MXFP4 experts,
@@ -459,7 +499,7 @@ Where the time went, and what changed:
   layer. Qwen and DeepSeek lend experts too, but theirs do not follow the use
   (`PagedModelFacts::adapts_lent_experts`): nobody has measured that.
 - **Learning the popular experts.** A prompt's experts now count like an answer's, and the pools take in up to 64
-  experts a round instead of 8 (`choose_adaption`).
+  experts a round instead of 8 (`choose_adaption`). How fast the counts fade was chosen anew with the real model.
 
 **What is left** of a step of one token on the 3080, by kernel: about 7 ms are the dense weights, 4.4 GB that are read
 for every token at some 660 GB/s, close to what the card's memory can do. Only the drafter gets around that, since a

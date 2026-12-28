@@ -283,7 +283,7 @@ void ExpertPages::finish_landing() {
 }
 
 int32_t ExpertPages::take_pages(ExpertKey gone, ExpertKey key) {
-    before_reuse();
+    before_reuse(gone);
     const PageId first = pool_->replace_expert(gone, key);
     if (first == no_page)
         return kNotResident;
@@ -376,7 +376,7 @@ void ExpertPages::on_relocated(ExpertKey key, PageId to) {
 
 /// Forgets an expert whose pages (from `first`) the pool gives to another use, and keeps it for `refill`.
 void ExpertPages::on_evicted(ExpertKey key, PageId first) {
-    before_reuse();
+    before_reuse(key);
     ++traffic_.evictions;
     if (hooks_.leaving)
         hooks_.leaving(key, pool_->page_address(first));

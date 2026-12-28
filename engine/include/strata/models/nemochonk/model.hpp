@@ -5,9 +5,11 @@
 // hand the residual on through host memory without the host waiting.  The last one also has the head and the drafter.
 #pragma once
 
+#include "strata/base/gpu/pinned_ring.hpp"
 #include "strata/common/kernels/expert_groups.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/prefill/staged_relu_experts.hpp"
+#include "strata/common/kernels/sampler.hpp"
 #include "strata/models/nemochonk/cpu_experts.hpp"
 #include "strata/models/nemochonk/kernels/attention.hpp"
 #include "strata/models/nemochonk/kernels/feed_forward.hpp"
@@ -84,7 +86,10 @@ public:
     /// Sets where the GPU can read each routed expert (layer * n_expert + expert, the drafter's layer last) from now
     /// on, and which of the others are `lent` (empty: none).  The drafter goes without the experts that are nowhere.
     bool set_expert_places(std::vector<prefill::ExpertPlace> places, std::string& err, std::vector<uint8_t> lent = {});
-    /// Gets how often each of those experts was routed to by prompts since the last call; empty when nothing counted.
+    /// Sets how much each token lets the uses that take_prompt_uses gets fade.
+    void set_use_decay(float decay) { use_decay_ = decay; }
+    /// Gets how often each of those experts was routed to by prompts since the last call, an earlier token's uses
+    /// faded; empty when nothing counted.
     std::vector<float> take_prompt_uses() { return std::exchange(prompt_uses_, {}); }
 
     /// Runs the `tokens` of `windows`, which follow one another, and stores their K/V cells.  More than kWindowTokens
@@ -104,11 +109,21 @@ public:
     /// Lets the drafter read `tokens`, the conversation's tokens `first` .. `first + n - 1`: the last run's from `row`
     /// on.
     void note_tokens(const ConversationState& c, const int32_t* tokens, int n, int64_t first, int row = 0);
-    /// Guesses up to `n` tokens after `token`, which follows the last one noted and is at `first`, into `out`: the best
-    /// of the tokens below `vocabulary`.  Stops after guess i when `keep(i, its probability)` is false, leaving that
-    /// one out.  Gets how many, or -1 when the GPU failed.  `experts` gets the drafter's experts that the guesses used.
+    /// Guesses up to `n` tokens after `token`, which follows the last one noted and is at `first`, into `out`, of the
+    /// tokens below `vocabulary`: the likeliest ones, or with `sampling` ones drawn by it, whose distributions
+    /// get_draft_lists then has.  Stops after guess i when `keep(i, the likeliest token's probability)` is false,
+    /// leaving that one out.  Runs `meanwhile()` while the GPU computes the first guess.  Gets how many, or -1 when
+    /// the GPU failed.
     int draft(const ConversationState& c, int32_t token, int64_t first, int n, int vocabulary, int32_t* out,
-              const std::function<bool(int, float)>& keep, std::vector<int32_t>& experts);
+              const std::function<bool(int, float)>& keep, const std::function<void()>& meanwhile,
+              const kernels::SamplerParams* sampling = nullptr);
+    /// Gets how many guesses the drafter computed since take_draft_routes.
+    int count_drafted() const { return drafted_; }
+    /// Gets the distributions that guess `guess` of those (0: the first) and the ones after it were drawn from, on the
+    /// GPU (kernels::spec_draft_sample's lists).
+    const int32_t* get_draft_lists(int guess) const;
+    /// Copies the drafter's experts that the guesses since the last call used to `ids`, once the queued work is done.
+    bool take_draft_routes(std::vector<int32_t>& ids);
 
     /// Waits for the queued work.
     bool wait() const;
@@ -237,13 +252,15 @@ private:
     bool needs_cpu(size_t layer, int n) const {
         return cpu_experts_ && layer < geometry().layers.size() && get_table(n).needs_cpu[layer];
     }
-    uint8_t* host_tables_ = nullptr;             ///< page-locked: what set_expert_places copies to both
+    std::vector<unsigned long long> host_tables_;   ///< what set_expert_places copies to both
+    core::PinnedRing table_uploads_;
     std::vector<prefill::ExpertPlace> places_;   ///< set_expert_places'
     std::vector<bool> has_prompt_experts_;       ///< per layer: prefill::run_relu_experts takes its experts
     std::vector<bool> has_staged_experts_;       ///< per layer: staged_experts_ takes them
     int32_t* host_ids_ = nullptr;                ///< page-locked: a prompt's expert_ids_, for staged_experts_
     void* routed_ = nullptr;                     ///< an event: host_ids_ is complete
     std::vector<float> prompt_uses_;             ///< take_prompt_uses'
+    float use_decay_ = 1.0f;
     std::vector<LentExperts*> lenders_;
     CpuExperts* cpu_experts_ = nullptr;
     size_t stage_ = 0;
@@ -256,9 +273,19 @@ private:
     struct Guess {
         int32_t token;
         float probability;
+        // what spec_draft_sample reads
+        kernels::SamplerParams sampling;
+        int32_t pos;
+        int32_t unused;   ///< (its place for the tokens to penalize)
     };
-    Guess* guess_ = nullptr;                     ///< on the GPU
-    int32_t* draft_routes_ = nullptr;            ///< [kWindowTokens][n_expert_used]
+    /// In RAM, where the GPU writes it: a copy would wait for the experts that are copied to RAM just then (2 ms).
+    Guess* host_guess_ = nullptr;
+    Guess* guess_ = nullptr;                     ///< host_guess_, for the GPU
+    static constexpr int kDraftRoutes = 2 * kWindowTokens;   ///< the most guesses between two take_draft_routes
+    int32_t* draft_routes_ = nullptr;            ///< [kDraftRoutes][n_expert_used]
+    int32_t* draft_lists_ = nullptr;             ///< [kDraftRoutes][core::kSpecQStride]
+    void* draw_scratch_ = nullptr;
+    int drafted_ = 0;                            ///< the guesses since take_draft_routes
 };
 
 }  // namespace strata::nemochonk

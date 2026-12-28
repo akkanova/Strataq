@@ -17,6 +17,11 @@
 
 namespace strata::nemochonk {
 
+/// How many of a step's experts a GPU computes side by side (native_expert_grouped's grid_groups).  With places for all
+/// that a step can need, most stayed empty and cost time: an RTX 3080 takes 52 us instead of 64 for a layer's first
+/// matrices and an RTX 3060 59 instead of 84; 4 to 8 are equally fast.
+constexpr int64_t kExpertsAtOnce = 6;
+
 class LentExperts {
 public:
     LentExperts() = default;

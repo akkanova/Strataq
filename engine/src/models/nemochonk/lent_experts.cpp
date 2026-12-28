@@ -122,7 +122,7 @@ void LentExperts::compute(size_t layer, int n, const int32_t* host_ids) {
         kernels::quantize_q8_1_rows(got_.x, n, dim_, x_q8_, stream_);
         kernels::native_expert_grouped(expert, groups_.expert, groups_.start, groups_.count, groups_.entry,
                                        groups_.token, std::min(entries, n_expert_), entries, x_q8_, scratch_, out_,
-                                       stream_);
+                                       stream_, kExpertsAtOnce);
     }
     kernels::native_moe_combine_multi(out_, got_.weights, nullptr, sums_, dim_, k_, n, stream_);
     core::gpu_event_record(answered_, stream_);

@@ -43,6 +43,7 @@ public:
     void attach_images(const serve::PagedParts&) override {}
 
 protected:
+    RowSampler& sampler() { return sampler_; }
     /// Draws the token after each of `rows` from the step's scores at `logits` (on the GPU), into `picks`.
     bool pick_tokens(const std::vector<spec::StepRow>& rows, const float* logits, std::vector<int32_t>& picks,
                      void* stream, std::string& err) {
