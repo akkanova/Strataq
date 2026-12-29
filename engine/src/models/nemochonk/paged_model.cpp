@@ -44,12 +44,18 @@ using serve::PagedSettings;
 const std::string kProgram = "strata-nemochonk";
 constexpr uint64_t kRamHeadroom = 8ull << 30;   ///< the RAM that the RAM's pool leaves free at its largest
 constexpr int kStagedExperts = 16;              ///< the RAM pool's buffers for experts read from the SSD
+/// The most tokens of a prompt that go through a layer before the next layer's experts replace its own: 1.1 GiB of
+/// buffers that a long prompt borrows from the pool.
+constexpr int kMostPromptTokens = 20480;
+constexpr int kPointsInRun = 3;                 ///< the restore points that such a run can keep on its way
 
 struct ProgramOptions {
     std::string model;
     std::string drafter;           ///< --mtp: the drafter's GGUF file; empty: none
     int64_t context = 32768;       ///< --max-context
-    int prompt_tokens = 0;         ///< --prefill-chunk: the tokens of a prompt that the GPU reads at a time; 0: auto
+    /// The tokens of a prompt that the GPU's kernels take at a time, and the most that go through a layer before the
+    /// next one (--prefill-chunk; 0: auto).
+    int prompt_tokens = 0, prompt_ceiling = 0;
     std::vector<int64_t> end_tokens{2};   ///< --eos-ids
     int batch = 0;                 ///< --batch
     serve::SplitOptions split;     ///< (auto: take_lenders comes before a split of the layers)
@@ -120,6 +126,19 @@ private:
     float rare_share_ = 0;
 };
 
+/// Gets where the recurrent state of a card's `regions` is in a copy of it at `at`.
+ConversationState find_recurrent_state(const Geometry& g, const ConversationRegions& regions, uint8_t* at) {
+    ConversationState state;
+    state.gdp.resize(g.layers.size());
+    state.mqa.resize(g.layers.size());
+    for (size_t l = (size_t) regions.lb; l < (size_t) regions.le; ++l)
+        if (g.layers[l].mixer == Mixer::Gdp)
+            state.gdp[l] = {(float*) (at + regions.gdp[l]), (float*) (at + regions.gdp[l] + get_state_bytes(g))};
+    if (regions.recurrent_bytes > regions.last_hidden)   // (only the drafter's card has it)
+        state.last_hidden = (float*) (at + regions.last_hidden);
+    return state;
+}
+
 /// A conversation's state on a card: its regions in the card's pool and its restore points.  Every card has points at
 /// the same tokens, as each point is kept, used and dropped on all of them together.
 struct Part final : serve::PagedPart {
@@ -169,19 +188,23 @@ struct Part final : serve::PagedPart {
     core::ConversationId id() const override { return tables.id(); }
     int64_t get_pool_tokens(int64_t tokens) const override { return tokens; }
 
-    /// Keeps the state at `pos` as a restore point, giving up an older one when there are `most`.
-    bool keep_point(bool is_shared, int most, std::string& err) {
+    /// Keeps the state after token `at` as a restore point, giving up an older one when there are `most`: `copy`, or
+    /// without one the state at `pos`.
+    bool keep_point(int64_t at, const uint8_t* copy, bool is_shared, int most, std::string& err) {
         const core::OnDevice on(device);
-        RestorePoint* const p = core::make_restore_point_room(points, clock, pos, is_shared, most, core::mark_victim);
+        RestorePoint* const p = core::make_restore_point_room(points, clock, at, is_shared, most, core::mark_victim);
         if (!p)
             return true;   // (kept already, or not worth another's place)
         p->state.resize((size_t) regions.recurrent_bytes);
-        if (model.wait() && core::gpu_copy(p->state.data(), get_recurrent(), p->state.size()))
+        if (model.wait() && core::gpu_copy(p->state.data(), copy ? copy : get_recurrent(), p->state.size()))
             return true;
         points.pop_back();
         err = "the recurrent state could not be copied from the GPU";
         return false;
     }
+    /// Queues a copy of the recurrent state to `copy`, or back from it.
+    void copy_recurrent_to(uint8_t* copy) const { queue_copy(copy, get_recurrent()); }
+    void copy_recurrent_from(const uint8_t* copy) const { queue_copy(get_recurrent(), copy); }
     /// Goes back to the restore point at `tokens`, dropping those after it.
     bool go_back(int64_t tokens, std::string& err) {
         if (tokens == pos)
@@ -199,6 +222,11 @@ struct Part final : serve::PagedPart {
     }
 
 private:
+    void queue_copy(uint8_t* to, const uint8_t* from) const {
+        const core::OnDevice on(device);
+        const size_t bytes = (size_t) regions.recurrent_bytes;
+        core::gpu_copy_2d_async(to, bytes, from, bytes, bytes, 1, model.stream());
+    }
     uint8_t* get_recurrent() const { return tables.get_fixed_address(ConversationRegions::kRecurrent); }
     int64_t get_rows_per_block(const core::PagePool& pool, size_t region) const {
         return (int64_t) (pool.block_bytes(region) / regions.layout.regions[region].unit_bytes);
@@ -219,19 +247,12 @@ private:
         if (!ok)
             return false;
         const Geometry& g = model.geometry();
-        state.gdp.assign(g.layers.size(), {});
-        state.mqa.assign(g.layers.size(), {});
+        state = find_recurrent_state(g, regions, get_recurrent());
         for (size_t l = (size_t) regions.lb; l < (size_t) regions.le; ++l)
-            if (g.layers[l].mixer == Mixer::Gdp) {
-                uint8_t* const at = get_recurrent() + regions.gdp[l];
-                state.gdp[l] = {(float*) at, (float*) (at + get_state_bytes(g))};
-            } else {
+            if (g.layers[l].mixer == Mixer::Mqa)
                 state.mqa[l] = get_cache(l);
-            }
-        if (model.runs_drafter()) {
+        if (model.runs_drafter())
             state.drafter = get_cache(g.layers.size());
-            state.last_hidden = (float*) (get_recurrent() + regions.last_hidden);
-        }
         return true;
     }
 };
@@ -282,6 +303,8 @@ public:
         facts.adapt_decay = o.adapt_decay;
         facts.row_bytes = (uint64_t) g.n_embd * sizeof(float);
         facts.lends_for_prompts = facts.adapts_lent_experts = true;
+        facts.points_while_reading = kPointsInRun;
+        facts.keeps_read_start = true;   // (get_state_copy)
         std::vector<uint64_t> sizes = facts.expert_bytes;
         std::erase(sizes, 0);
         facts.swaps_across_layers = o.swaps_across_layers && models.size() == 1 && !sizes.empty() &&
@@ -307,8 +330,13 @@ public:
         (void) wait_state(err);
     }
 
-    /// Makes the page-locked memory through which each card hands the residual to the next one; false without room.
-    bool make_hand_offs() {
+    /// Makes the page-locked memory for the copies of the recurrent state that a prompt's run needs, and that through
+    /// which each card hands the residual to the next one; false without room.
+    bool make_host_buffers() {
+        void* unused = nullptr;
+        state_copies_.reset((float*) core::gpu_host_alloc_mapped((kPointsInRun + 1) * whole_.recurrent_bytes, &unused));
+        if (!state_copies_)
+            return false;
         const size_t floats = (size_t) std::max(o_.prompt_tokens, kWindowTokens) * (size_t) m_.get_hand_off_floats();
         for (size_t k = 1; k < models_.size(); ++k) {
             void* on_gpu = nullptr;
@@ -466,7 +494,25 @@ public:
 
     // ---- the prompt and the step
 
-    int64_t get_prompt_chunk(int64_t, bool) const override { return o_.prompt_tokens; }
+    /// (as few runs as possible, of the same size; short ones beside other conversations, which wait for them)
+    int64_t get_prompt_chunk(int64_t tokens, bool alone) const override {
+        const int64_t most = alone ? std::max(o_.prompt_tokens, lent_tokens_) : o_.prompt_tokens;
+        const int64_t runs = std::max<int64_t>((tokens + most - 1) / most, 1);
+        return (tokens + runs - 1) / runs;
+    }
+    int64_t get_prompt_ceiling() const override { return o_.prompt_ceiling > o_.prompt_tokens ? o_.prompt_ceiling : 0; }
+    serve::PromptBuffers get_prompt_buffers(const PagedCard& card, int64_t chunk, int64_t tokens) const override {
+        if (is_lender(card) || std::min(chunk, tokens) <= o_.prompt_tokens)   // (the model has room for these)
+            return {};
+        return {(uint64_t) chunk * m_.get_prompt_row_bytes(), 0};
+    }
+    bool lay_out_prompt(const PagedCard& card, int64_t chunk, uint8_t* device, uint8_t*, std::string&) override {
+        if (is_lender(card))
+            return true;
+        lent_tokens_ = device ? (int) chunk : 0;
+        m_.lend_prompt_rows(device, lent_tokens_);
+        return true;
+    }
     bool read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n, bool,
                      const PromptControl& control, int64_t& took, std::string& err) override;
     bool run_rows(const std::vector<spec::StepRow>& rows, std::vector<int32_t>& picks, std::string& err) override;
@@ -514,11 +560,21 @@ private:
         });
     }
     bool keep_points(const PagedParts& parts, bool shared, std::string& err) const {
-        return change_parts(parts, [&](Part& p) { return p.keep_point(shared, facts.restore_points, err); });
+        return change_parts(parts, [&](Part& p) {
+            return p.keep_point(p.pos, nullptr, shared, facts.restore_points, err);
+        });
     }
-    /// Runs `tokens` through every card's layers in turn; `windows`: per model, with the state there.
+    /// Gets where model `k`'s part of copy `i` of a conversation's recurrent state is.
+    uint8_t* get_state_copy(size_t i, size_t k) const {
+        return (uint8_t*) state_copies_.get() + i * whole_.recurrent_bytes + whole_.gdp[(size_t) regions_[k].lb];
+    }
+    /// Reads the prompt's tokens `ids[at, at + n)` in one run, or as a step when they are few.
+    bool read_run(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t at, int n,
+                  const PromptControl& control, std::string& err);
+    /// Runs `tokens` through every card's layers in turn; `windows`: per model, with the state there; `prompt`: per
+    /// model, for a prompt.
     bool run_cards(const std::vector<std::vector<Window>>& windows, const std::vector<int32_t>& tokens,
-                   PictureRows pictures, std::string& err);
+                   PictureRows pictures, std::string& err, const std::vector<PromptRun>& prompt = {});
     void count_uses(size_t n_rows);
     /// Counts the experts that a prompt's last `n` tokens used, as if they had been decoded.
     void count_prompt_uses(int64_t n);
@@ -536,6 +592,10 @@ private:
     const ConversationRegions whole_;            ///< of one GPU that runs every layer
     std::vector<ConversationRegions> regions_;   ///< per model; the conversations' parts refer to them
     std::vector<std::unique_ptr<float, FreeHost>> hand_offs_;   ///< from each card to the next
+    /// While a prompt's run reads: the conversation's recurrent state before it, then those at its restore points
+    /// (get_state_copy).
+    std::unique_ptr<float, FreeHost> state_copies_;
+    int lent_tokens_ = 0;                        ///< of a run, in the memory that lay_out_prompt gave
     std::vector<std::vector<Part*>> sessions_;   ///< per model, then per session
     bool drafting_;                              ///< whether the last card's pool should hold the drafter's experts
     std::vector<int32_t> residency_;
@@ -596,27 +656,17 @@ bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int6
             err = "cancelled";   // (between chunks: the state is where on_chunk last said)
             return false;
         }
-        const int64_t at = from + took, now = std::min<int64_t>(n - took, o_.prompt_tokens);
-        const std::vector<int32_t> tokens(ids.begin() + at, ids.begin() + at + now);
-        const PictureRows pictures = picture_rows_.empty() ? nullptr : &picture_rows_[(size_t) at];
-        std::vector<std::vector<Window>> windows;
-        for (size_t k = 0; k < models_.size(); ++k)
-            windows.push_back({{&get_part(parts, k).state, at, 0, (int) now, true}});
-        if (!run_cards(windows, tokens, pictures, err))
-            return false;
-        if (facts.has_drafter) {   // (also while it is off, so that it can guess once it is on)
-            m_.note_tokens(last.state, tokens.data(), (int) now, at, 0, pictures);
-            last.census.count(tokens);
-        }
-        if (!m_.wait()) {
-            err = "the GPU failed while it read the prompt";
-            return false;
-        }
-        count_prompt_uses(now);
-        change_parts(parts, [&](Part& p) {
-            p.pos = at + now;
-            return true;
+        const int64_t at = from + took;
+        int64_t now = std::min<int64_t>(n - took, m_.get_most_prompt_tokens());
+        const auto point = std::find_if(control.points.begin(), control.points.end(), [&](const core::MarkAt& p) {
+            return p.pos > at && (p.pos == at + now || now <= kWindowTokens);   // (a step keeps none on its way)
         });
+        if (point != control.points.end())
+            now = std::min(now, point->pos - at);
+        if (!read_run(parts, ids, at, (int) now, control, err))
+            return false;
+        if (point != control.points.end() && point->pos == at + now && !keep_points(parts, point->shared, err))
+            return false;
         took += now;
         if (control.on_progress)
             control.on_progress(at + now);
@@ -629,14 +679,73 @@ bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int6
     return last.pos + 1 < (int64_t) ids.size() || keep_points(parts, false, err);
 }
 
+bool PagedNemoChonk::read_run(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t at, int n,
+                              const PromptControl& control, std::string& err) {
+    const std::vector<int32_t> tokens(ids.begin() + at, ids.begin() + at + n);
+    const PictureRows pictures = picture_rows_.empty() ? nullptr : &picture_rows_[(size_t) at];
+    const size_t cards = models_.size();
+    std::vector<core::MarkAt> points = control.points;
+    std::erase_if(points, [&](const core::MarkAt& p) { return p.pos <= at || p.pos >= at + n; });
+    std::vector<std::vector<Window>> windows;
+    std::vector<PromptRun> runs(cards);
+    std::deque<ConversationState> copies;
+    bool stopped = false;
+    for (size_t k = 0; k < cards; ++k) {
+        const Part& part = get_part(parts, k);
+        windows.push_back({{&part.state, at, 0, n, true}});
+        part.copy_recurrent_to(get_state_copy(0, k));
+        for (size_t i = 0; i < points.size(); ++i) {
+            copies.push_back(find_recurrent_state(m_.geometry(), regions_[k], get_state_copy(i + 1, k)));
+            runs[k].points.push_back({(int) (points[i].pos - at), &copies.back()});
+        }
+        runs[k].drafter_reads = facts.has_drafter;   // (also while it is off, so that it can guess once it is on)
+        runs[k].go_on = [&, k](double share) {
+            if (control.on_progress)
+                control.on_progress(at + (int64_t) (((double) k + share) / (double) cards * n));
+            stopped = control.should_stop && control.should_stop();
+            return !stopped;
+        };
+    }
+    if (!run_cards(windows, tokens, pictures, err, runs)) {
+        if (stopped) {   // (the state goes back to where on_chunk last said)
+            err = "cancelled";
+            for (size_t k = 0; k < cards; ++k)
+                get_part(parts, k).copy_recurrent_from(get_state_copy(0, k));
+            std::string failed;
+            if (!wait_state(failed))
+                err = failed;
+        }
+        return false;
+    }
+    Part& last = get_part(parts, cards - 1);
+    if (facts.has_drafter) {
+        if (n <= kWindowTokens)
+            m_.note_tokens(last.state, tokens.data(), n, at, 0, pictures);
+        last.census.count(tokens);
+    }
+    if (!m_.wait()) {
+        err = "the GPU failed while it read the prompt";
+        return false;
+    }
+    count_prompt_uses(n);
+    for (size_t k = 0; k < cards; ++k) {
+        Part& part = get_part(parts, k);
+        part.pos = at + n;
+        for (size_t i = 0; i < points.size(); ++i)
+            if (!part.keep_point(points[i].pos, get_state_copy(i + 1, k), points[i].shared, facts.restore_points, err))
+                return false;
+    }
+    return true;
+}
+
 bool PagedNemoChonk::run_cards(const std::vector<std::vector<Window>>& windows, const std::vector<int32_t>& tokens,
-                               PictureRows pictures, std::string& err) {
+                               PictureRows pictures, std::string& err, const std::vector<PromptRun>& prompt) {
     for (size_t k = 0; k < models_.size(); ++k) {
         // (Nothing still reads a hand-off when the next run writes it: a card waits for its own work before it hands
         // over, and the callers wait for the last card.)
         const float* const from = k > 0 ? hand_offs_[k - 1].get() : nullptr;
         float* const to = k < hand_offs_.size() ? hand_offs_[k].get() : nullptr;
-        if (!models_[k].run(windows[k], tokens.data(), pictures, from, to)) {
+        if (!models_[k].run(windows[k], tokens.data(), pictures, from, to, prompt.empty() ? PromptRun{} : prompt[k])) {
             err = get_model_card(k).id + " failed while it ran its layers";
             return false;
         }
@@ -824,7 +933,7 @@ int read_options(int argc, char** argv, ProgramOptions& o) {
         else if (a == "--max-context")
             o.context = std::atoll(v.c_str());
         else if (a == "--prefill-chunk")
-            o.prompt_tokens = v == "auto" ? 0 : std::clamp(std::atoi(v.c_str()), kWindowTokens, 4096);
+            o.prompt_ceiling = v == "auto" ? 0 : std::clamp(std::atoi(v.c_str()), kWindowTokens, kMostPromptTokens);
         else if (a == "--batch")
             o.batch = std::max(0, std::atoi(v.c_str()));
         else if (a == "--layer-split")
@@ -858,13 +967,20 @@ int read_options(int argc, char** argv, ProgramOptions& o) {
     return 2;
 }
 
-/// Gets how many tokens of a prompt to read at a time: the most expensive part, copying the experts from RAM, costs
-/// little more for 2048 tokens than for 512.
-int choose_prompt_tokens(const std::vector<int>& devices) {
+/// Chooses how many tokens of a prompt the GPUs read at a time.  The most expensive part, copying the experts from RAM,
+/// costs little more for 2048 tokens than for 512.  With `has_long_runs` it is done once for up to prompt_ceiling
+/// tokens, which go through each layer 2048 at a time.
+void choose_prompt_tokens(const std::vector<int>& devices, bool has_long_runs, ProgramOptions& o) {
     constexpr uint64_t kLargeGpu = 11ull << 30;
-    return std::all_of(devices.begin(), devices.end(), [](int device) {
+    const bool are_large = std::all_of(devices.begin(), devices.end(), [](int device) {
         return core::device_info(device).total_bytes >= kLargeGpu;
-    }) ? 2048 : 512;
+    });
+    const int chosen = are_large ? 2048 : 512, most = has_long_runs ? kMostPromptTokens : chosen;
+    if (o.prompt_ceiling == 0)
+        o.prompt_ceiling = most;
+    o.prompt_tokens = has_long_runs ? std::min(chosen, o.prompt_ceiling) : std::min(o.prompt_ceiling, 4096);
+    o.prompt_ceiling = has_long_runs ? (int) std::min<int64_t>(o.prompt_ceiling, std::max<int64_t>(o.context, 1))
+                                     : o.prompt_tokens;
 }
 
 /// Gets about what a GPU's work buffers for prompts of `tokens` tokens at a time take, the kernel libraries among them.
@@ -977,8 +1093,6 @@ int run_paged_engine(int argc, char** argv) {
     if (names_split && !(err = serve::fill_split_devices(stages, core::device_count())).empty())
         return fail(err, 2);
     core::apply_gpu_defaults();
-    if (o.prompt_tokens == 0)
-        o.prompt_tokens = choose_prompt_tokens(stages.devices);
 
     serve::get_protocol().start_status("Reading the model's weights");
     std::deque<Model> models(1);
@@ -988,7 +1102,8 @@ int run_paged_engine(int argc, char** argv) {
     std::vector<kernels::NativeExpertLayout> layouts;
     for (const LayerWeights& w : weights.layers())
         layouts.push_back(w.moe.expert);
-    const std::vector<int> lenders = take_lenders(stages, layouts, settings);
+    const std::vector<int> all_devices = stages.devices, lenders = take_lenders(stages, layouts, settings);
+    choose_prompt_tokens(all_devices, stages.devices.size() == 1 && LentExperts::takes(layouts), o);
     if (!lenders.empty()) {
         settings.remote_experts = "on";   // (they do nothing else)
         if (settings.copy_back == "auto")   // (nobody waits for these copies, but for an expert only the SSD has)
@@ -1025,21 +1140,21 @@ int run_paged_engine(int argc, char** argv) {
         if (!paged.can_run_layers(lb, le))
             return fail("layers " + std::to_string(lb) + " to " + std::to_string(le - 1) +
                         " have no recurrent layer, which each card of a layer split needs", 2);
-        if (!models[k].load(lb, le, o.prompt_tokens, o.context, stages.devices[k], err))
+        if (!models[k].load(lb, le, o.prompt_tokens, o.context, stages.devices[k], err, o.prompt_ceiling))
             return fail(err);
     }
     std::vector<LentExperts*> lent_experts;
     for (size_t s = 0; s < lenders.size(); ++s) {
         const core::OnDevice on(stages.devices.back());
-        if (!lent[s].init(models.back().geometry(), layouts, lenders[s], o.prompt_tokens, kWindowTokens, err))
+        if (!lent[s].init(models.back().geometry(), layouts, lenders[s], o.prompt_ceiling, kWindowTokens, err))
             return fail(err);
         lent_experts.push_back(&lent[s]);
     }
     models.back().set_lenders(lent_experts);
     if (!files.open(weights.get_file_paths(), weights.get_expert_files(), err))
         return fail(err);
-    if (!paged.make_hand_offs())
-        return fail("the RAM has no room for what the cards hand to each other");
+    if (!paged.make_host_buffers())
+        return fail("the RAM has no room for the buffers that prompts need");
 
     const std::vector<uint64_t> expert_bytes = paged.get_all_expert_bytes();
     kernels::init_routing_counts((int) paged.facts.n_layers, (int) paged.facts.n_expert, 1);
@@ -1061,7 +1176,7 @@ int run_paged_engine(int argc, char** argv) {
     if (!serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kStagedExperts, paged.get_whole_layout(), cards,
                               paged.facts.expert_bytes, paged.facts.n_expert, get_ranking(weights, -1), pages, 0, ram,
                               err) ||
-        !cpu.start(weights, ram, std::max(o.prompt_tokens, kWindowTokens), stages.devices, err))
+        !cpu.start(weights, ram, std::max({o.prompt_tokens, o.prompt_ceiling, kWindowTokens}), stages.devices, err))
         return fail(err);
     for (size_t k = 0; k < models.size(); ++k) {
         models[k].set_cpu_experts(&cpu, k, cpu_takes_ram);

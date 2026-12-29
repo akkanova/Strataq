@@ -537,7 +537,7 @@ std::vector<strata::core::MarkAt> PagedEngine::plan_restore_points(const strata:
         std::vector<int64_t> at = asked.marks;
         // (a tail the read goes past: kept while stopping there costs no more than reading its tokens again)
         const bool past = asked.tail > from && asked.tail < (int64_t) ids.size() - 1;
-        if (asked.tail > 0 && (!past || tail_cost_.keep_tail(facts_.name.c_str())))
+        if (asked.tail > 0 && (!past || facts_.points_while_reading > 0 || tail_cost_.keep_tail(facts_.name.c_str())))
             at.push_back(tail = asked.tail);
         cuts = strata::core::mark_plan(at, asked.get_shared(), from, (int64_t) ids.size(), facts_.restore_points,
                                        strata::core::kMarkGap);
@@ -613,18 +613,16 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
                                                is_decoding() && can_decode_while_reading());
     };
     double read_ms[2] = {0, 0};   // the model's reads before `tail` and from it
-    bool measure_tail = has_read_prompt_ && tail > from && tail < to;
+    bool measure_tail = has_read_prompt_ && tail > from && tail < to && facts_.points_while_reading == 0;
     for (int64_t q = from, n = 0, took = 0; ok && q < to; q += took) {
         n = std::min(piece - (q - grid) % piece, to - q);
         control.points.clear();
-        for (size_t i = next_cut; i < cuts.size() && cuts[i].pos < q + n; ++i) {
-            if (!facts_.keeps_points_inside) {
-                n = cuts[i].pos - q;
-                break;
-            }
-            control.points.push_back(cuts[i]);
-            measure_tail = false;   // (a tail inside a chunk costs no chunk of its own)
-        }
+        size_t cut = next_cut;
+        const auto is_inside = [&](int64_t end) { return cut < cuts.size() && cuts[cut].pos < end; };
+        for (; is_inside(q + n) && (int) control.points.size() < facts_.points_while_reading; ++cut)
+            control.points.push_back(cuts[cut]);
+        if (is_inside(q + n))
+            n = cuts[cut].pos - q;
         control.should_yield = settings_.decode_share_percent > 0 && is_decoding()
                                    ? should_yield : [&] { return protocol_.is_waiting("set"); };
         run_start = q;
@@ -657,8 +655,8 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
         if (ok && measure_tail)
             ok = model_.wait_state(err);
         read_ms[q >= tail] += get_ms_since(r0);
-        while (ok && next_cut < cuts.size() && cuts[next_cut].pos < q + took)
-            ++next_cut;   // the model kept it (keeps_points_inside)
+        while (ok && next_cut < cuts.size() && cuts[next_cut].pos < q + took)   // (the model kept these)
+            ++next_cut;
         if (ok && next_cut < cuts.size() && cuts[next_cut].pos == q + took)
             ok = keep_next_cut();
         const double turn_ms = get_ms_since(turn);

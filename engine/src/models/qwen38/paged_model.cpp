@@ -5,7 +5,6 @@
 #include "strata/base/gpu/managed_memory.hpp"
 // src/models/qwen38/paged_model.cpp - strata-qwen4: Qwen3.8 on the shared paged engine (paged_model.hpp): its start
 // and its side of the engine's model interface (strata/common/serve/paged_model.hpp).
-#include "strata/base/platform/large_vector.hpp"
 #include "strata/models/qwen38/ngram/row_read_ahead.hpp"
 #include "strata/models/qwen38/paged_model.hpp"
 
@@ -88,6 +87,8 @@ constexpr double kCpuExpertMs = 0.035;
 constexpr size_t kWindowGraphs = 64;
 /// The largest chunk a prompt is read in with `--prefill auto` or no --prefill: the old engine's auto ceiling.
 constexpr int64_t kPromptCeiling = 8192;
+/// PagedModelFacts::points_while_reading: a chat's prompt asks for up to three, and each takes 118 MB meanwhile.
+constexpr int kPointsInRead = 3;
 
 /// Qwen3.8's side of one of the engine's cards (PagedCard of the same index): its prompt path and verify windows,
 /// which hand their rows to the next card's.  Card 0 runs on the Model's own cache and session and the Conversation's
@@ -725,7 +726,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     if (o.prompt_cache > 0)
         facts.checkpoints = {o.turn_token, o.tail_role_token, o.prompt_cache_root, o.prompt_cache_every};
     facts.keeps_read_start = cards_.size() == 1 && o.prompt_cache > 0;
-    facts.keeps_points_inside = conv.sp.copies_points() && o.prompt_cache > 0;
+    facts.points_while_reading = conv.sp.copies_points() && o.prompt_cache > 0 ? kPointsInRead : 0;
     if (m.ss.ple.table != nullptr && strata::settings().is_on("ple-read-ahead", true)) {
         rows_ahead_ = std::make_unique<strata::ngram::RowReadAhead>(m.ple_table, m.ss.ple.consts);
         conv.sp.wait_for_rows = [this](int64_t upto) { rows_ahead_->wait(upto); };
@@ -1442,10 +1443,8 @@ bool PagedQwen::copy_recurrent_state(std::vector<uint8_t>& state, const PagedPar
     strata::core::ConversationStateSizes sizes;
     if (!strata::core::conversation_state_sizes(m_.g, sizes, err))
         return false;
-    if (!to_gpu) {
-        strata::platform::reserve_large(state, sizes.gdn);
+    if (!to_gpu)
         state.resize(sizes.gdn);
-    }
     if (state.size() != sizes.gdn) {
         err = "the checkpoint's recurrent state has the wrong size";
         return false;
@@ -1618,7 +1617,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
         else if (!save_part_state(get_lead(parts), from, *start, err))
             return false;
     }
-    std::vector<PartState> points(control.points.size());   // (facts.keeps_points_inside: one card has all layers)
+    std::vector<PartState> points(control.points.size());   // (facts.points_while_reading: one card has all layers)
     for (size_t i = 0; i < points.size(); ++i) {
         points[i].at = control.points[i].pos;
         conv_.sp.points.push_back(&points[i]);

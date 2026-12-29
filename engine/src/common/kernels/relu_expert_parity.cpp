@@ -38,6 +38,8 @@ Floats run_in_steps(const k::NativeExpertLayout& L, const uint8_t* blob, const v
 Floats multiply(int type, const uint8_t* weights, int64_t rows, int64_t cols, const void* x_q8_1, int n_tok);
 Floats multiply_on_host(int type, const uint8_t* weights, int64_t rows, int64_t cols, const void* x_q8_1, int n_tok);
 double widen_half(uint16_t h);
+/// Gets each token's sum of its entries' `rows` times their `weights`, without those of the expert `nowhere`.
+Floats add_up_entries(const Floats& rows, const std::vector<int32_t>& ids, int nowhere, const Floats& weights);
 Floats unpack(int type, const uint8_t* weights, int64_t n);
 std::vector<double> multiply_exactly(const Floats& weights, const std::vector<double>& x);
 Floats run_step_kernel(const k::NativeExpertLayout& L, const std::vector<int32_t>& ids, int n_tok, int per_token,
@@ -221,12 +223,15 @@ void test_staged_experts(int up_type, int d_type) {
     std::vector<unsigned long long> addresses;
     for (const strata::prefill::ExpertPlace& p : places)
         addresses.push_back((unsigned long long) p.at);
-    const Floats in_step = run_step_kernel(L, ids, n_tok, per_token, addresses, x);
-    Floats want;
+    std::uniform_real_distribution<float> uniform(0.1f, 1.0f);
+    const Floats weights = make_floats(ids.size(), [&] { return uniform(rng); });
+    const Floats in_step =
+        add_up_entries(run_step_kernel(L, ids, n_tok, per_token, addresses, x), ids, nowhere, weights);
+    Floats rows;
     for (int entry = 0; entry < n; ++entry) {
         const int e = ids[(size_t) entry];
         if (e == nowhere) {
-            want.insert(want.end(), (size_t) kWidth, -1.0f);   // untouched
+            rows.insert(rows.end(), (size_t) kWidth, 0.0f);
             continue;
         }
         const float* const row = &x[(size_t) (entry / per_token * kWidth)];
@@ -234,21 +239,22 @@ void test_staged_experts(int up_type, int d_type) {
         for (double& v : inner)
             v = v > 0 ? std::pow(kLimit * std::tanh(v / kLimit), 2) : 0.0;
         for (double v : multiply_exactly(down[(size_t) e], inner))
-            want.push_back((float) v);
+            rows.push_back((float) v);
     }
+    const Floats want = add_up_entries(rows, ids, nowhere, weights);
     const double limit = 1.5 * get_error(in_step, want);
     strata::prefill::StagedReluExperts experts;
     std::string err;
-    check(experts.init({L}, n_tok, per_token, err), name + ": buffers " + err);
+    check(experts.init({L}, n_tok, per_token, n_expert, true, err), name + ": buffers " + err);
     cudaStream_t stream = nullptr;
     check_gpu(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream");
     for (const char* which : {"", ", again"}) {
-        float* const out = gpu.add(Floats((size_t) n * kWidth, -1.0f));
-        const float* const inputs = gpu.add(x);
+        float* const out = gpu.add(Floats((size_t) n_tok * kWidth, -1.0f));
+        const float *const inputs = gpu.add(x), *const entry_weights = gpu.add(weights);
         check_gpu(cudaStreamSynchronize(nullptr), "uploads");   // (or `stream` may read them before they arrive)
-        experts.run(L, ids.data(), n_tok, per_token, places.data(), n_expert, inputs, out, stream);
+        experts.run(L, ids.data(), n_tok, per_token, places.data(), n_expert, inputs, entry_weights, out, stream);
         check_gpu(cudaStreamSynchronize(stream), "StagedReluExperts");
-        check_close(download(out, (size_t) n * kWidth), want, limit, name + which);
+        check_close(download(out, (size_t) n_tok * kWidth), want, limit, name + which);
     }
     check_gpu(cudaStreamDestroy(stream), "stream");
     for (void* p : locked)
@@ -273,6 +279,15 @@ Floats run_step_kernel(const k::NativeExpertLayout& L, const std::vector<int32_t
     k::native_expert_grouped(L, groups.expert, groups.start, groups.count, groups.entry, groups.token,
                              (int64_t) std::min(n, addresses.size()), (int64_t) n, x_q8_1, scratch, out, nullptr);
     return download(out, n * (size_t) kWidth);
+}
+
+Floats add_up_entries(const Floats& rows, const std::vector<int32_t>& ids, int nowhere, const Floats& weights) {
+    constexpr size_t per_token = 3, width = (size_t) kWidth;
+    Floats sums(ids.size() / per_token * width);
+    for (size_t entry = 0; entry < ids.size(); ++entry)
+        for (size_t i = 0; ids[entry] != nowhere && i < width; ++i)
+            sums[entry / per_token * width + i] += weights[entry] * rows[entry * width + i];
+    return sums;
 }
 
 Floats unpack(int type, const uint8_t* weights, int64_t n) {

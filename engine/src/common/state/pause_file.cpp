@@ -3,7 +3,6 @@
 #include "strata/common/state/state_bytes.hpp"
 
 #include "strata/base/gpu/on_device.hpp"
-#include "strata/base/platform/large_vector.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -75,7 +74,7 @@ bool PauseFileWriter::start(const std::string& path, const PauseHeader& head,
 
 bool PauseFileWriter::finish(const SessionFileIdentity& identity, const PauseHeader& head, std::string& err) {
     std::vector<uint8_t> body;
-    platform::reserve_large(body, get_header_bytes(head));
+    body.reserve(get_header_bytes(head));
     append_state_bytes(body, &identity, sizeof identity);
     append_state_vector(body, head.live);
     append_state_vector(body, head.points);

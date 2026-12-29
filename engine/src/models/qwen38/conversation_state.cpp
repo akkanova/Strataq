@@ -1,5 +1,4 @@
 #include "strata/base/gpu/runtime_calls.hpp"
-#include "strata/base/platform/large_vector.hpp"
 #include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
@@ -192,7 +191,6 @@ bool resize_running_copy(const SessionState& ss, const ModelGeometry& g, Running
     StateLayout layout;
     if (!conversation_session_sizes(g, ss, z, error) || !describe_unpaged_state(ss, g, layout, error))
         return false;
-    platform::reserve_large(copy.gdn, z.gdn);
     copy.gdn.resize(z.gdn);
     copy.unpaged.resize(layout.bytes_for(0));
     return true;

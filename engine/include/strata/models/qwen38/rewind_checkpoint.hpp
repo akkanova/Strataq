@@ -1,6 +1,5 @@
 #pragma once
 
-#include "strata/base/platform/large_vector.hpp"
 #include "strata/common/state/state_bytes.hpp"
 
 #include <utility>
@@ -23,7 +22,7 @@ inline void write_rewind_checkpoints(std::vector<uint8_t>& out, const std::vecto
     size_t bytes = out.size() + sizeof(uint64_t);
     for (const auto& checkpoint : checkpoints)
         bytes += 5 * sizeof(uint64_t) + checkpoint.state.size() + checkpoint.recurrent.size();
-    platform::reserve_large(out, bytes);
+    out.reserve(bytes);
     append_state_u64(out, checkpoints.size());
     for (const auto& checkpoint : checkpoints) {
         for (uint64_t value : {(uint64_t) checkpoint.pos, checkpoint.used,

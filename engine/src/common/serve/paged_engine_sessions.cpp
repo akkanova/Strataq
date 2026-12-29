@@ -649,14 +649,19 @@ bool PagedEngine::move_down() {
 }
 
 bool PagedEngine::move_to_ssd(std::vector<Paused>::iterator p) {
-    std::string err;
-    // (a file that trim_ssd would delete at once is not written)
+    const uint64_t budget = (uint64_t) settings_.ssd_pause_mib << 20;
+    if (p->bytes > budget) {   // (writing it first would take a second a GB)
+        forget_paused(p);
+        return false;
+    }
+    // (nor is a file written that trim_ssd would delete at once)
     const auto lowest = find_lowest(false);
-    if (get_paused_bytes(false) + p->bytes > (uint64_t) settings_.ssd_pause_mib << 20 &&
+    if (get_paused_bytes(false) + p->bytes > budget &&
         (lowest == paused_.end() || std::pair{p->priority, p->used} < std::pair{lowest->priority, lowest->used})) {
         forget_paused(p);
         return true;
     }
+    std::string err;
     const std::string file = get_pause_file(p->serial);
     p->head.cut = get_saved_cut();
     const bool ok = start_pause_file(*p, file, get_ram_sections(p->serial), err);

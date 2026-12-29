@@ -2,6 +2,8 @@
 // every layer and through two that share the layers must give scores of the same bits.  Two GPUs read the prompt in
 // steps of a few tokens: for longer pieces cuBLAS picks its kernels by the GPU, and they round differently.
 // Tokens whose embeddings arrive as a picture's rows must give the scores of the tokens themselves.
+// A long prompt that runs in several chunks must give about the scores of one that is read a chunk at a time, and the
+// recurrent state at a restore point on its way.
 // Then the first GPU lends the last one every other expert of its layers (LentExperts), whose outputs are added up in
 // another order: the scores may differ by rounding.
 //
@@ -23,8 +25,9 @@ using namespace gpu_test;
 
 namespace {
 
-constexpr int kPrompt = 700, kSteps = 12, kPromptTokens = 512, kCells = kPrompt + 2 * kPromptTokens;
-constexpr double kLentLimit = 5e-2;
+constexpr int kPrompt = 700, kSteps = 12, kPromptTokens = 512, kLongRun = 3 * kPromptTokens,
+              kCells = kPrompt + 2 * kPromptTokens + 2 * kLongRun;
+constexpr double kLentLimit = 5e-2;    // (a product's 8-bit inputs turn a tiny difference into a larger one)
 
 /// A model on one GPU or two, with one conversation.
 class Stages {
@@ -38,7 +41,7 @@ public:
             if (!m.open(path, "", err))
                 return false;
             const auto [lb, le] = strata::serve::get_card_layers(cuts, s, m.geometry().n_layers());
-            if (!m.load(lb, le, kPromptTokens, kCells, devices[s], err))
+            if (!m.load(lb, le, kPromptTokens, kCells, devices[s], err, kLongRun))
                 return false;
             places_.push_back(load_experts(m.weights(), lb, le, memory_.emplace_back(), [](auto&&...) {}, err));
             if (!m.set_expert_places(places_[s], err))
@@ -101,6 +104,36 @@ public:
         return host;
     }
 
+    /// Runs `tokens`, which follow `first` others, in one run of several chunks (on one GPU).  Gets the scores after
+    /// the last one, and in `point` the last recurrent layer's state after `at` of them.
+    std::vector<float> run_long(const std::vector<int32_t>& tokens, int64_t first, int at, std::vector<float>& point) {
+        Model& m = models_[0];
+        const strata::core::OnDevice on(m.device());
+        const int n = (int) tokens.size();
+        Uploads memory;
+        const ConversationState copy = make_state(m.geometry(), 0, m.geometry().n_layers(), 1, memory);
+        m.lend_prompt_rows(memory.add(std::vector<uint8_t>((size_t) n * m.get_prompt_row_bytes())), n);
+        check(m.get_most_prompt_tokens() == n, "memory for a long run");
+        int layers = 0;
+        PromptRun prompt{{{at, &copy}}, false, [&](double) { return ++layers > 0; }};
+        check(m.run({{&states_[0], first, 0, n, true}}, tokens.data(), nullptr, nullptr, nullptr, prompt),
+              "a long run");
+        check(layers == m.geometry().n_layers(), "it asks before each layer whether to go on");
+        const float* const scores = m.compute_logits((n - at) / 2 - 1, 1);   // (the last chunk has half of the rest)
+        m.wait();
+        const std::vector<float> host = download(scores, (size_t) m.geometry().n_vocab);
+        point = get_state(copy);
+        m.lend_prompt_rows(nullptr, 0);
+        check(m.get_most_prompt_tokens() == kPromptTokens, "and without it");
+        return host;
+    }
+    /// Gets the last recurrent layer's state, on the last GPU.
+    std::vector<float> get_state() {
+        const strata::core::OnDevice on(models_.back().device());
+        models_.back().wait();
+        return get_state(states_.back());
+    }
+
     /// Gets the embeddings of `tokens`, a row of n_embd floats each.  (On the null stream, which has the uploads: they
     /// may still run when they return.)
     std::vector<float> get_embeddings(const std::vector<int32_t>& tokens) {
@@ -120,6 +153,11 @@ public:
     }
 
 private:
+    std::vector<float> get_state(const ConversationState& s) const {
+        const auto last = std::find_if(s.gdp.rbegin(), s.gdp.rend(), [](const auto& layer) { return layer.state; });
+        return download(last->state, (size_t) models_[0].geometry().gdp_state_floats());
+    }
+
     std::deque<Uploads> memory_;   // (outlives the models that read it)
     std::vector<std::vector<ExpertPlace>> places_;
     LentExperts lent_;
@@ -166,6 +204,10 @@ int main(int argc, char** argv) {
         const auto [got, want] = get_scores(n, kept);
         return same_bits(got, want);
     };
+    const auto check_scores = [&](int n) {
+        const auto [got, want] = get_scores(n, n);
+        check_close(got, want, kLentLimit, "and those of the " + std::to_string(n) + " tokens after it");
+    };
     bool ok = true;
     while (at < kPrompt) {
         const int n = (int) std::min<int64_t>(piece, kPrompt - at);
@@ -206,6 +248,23 @@ int main(int argc, char** argv) {
         check(same_bits(split.run(with_pictures, at, n, scored, pictures.data()), want),
               std::to_string(n) + " tokens, most of them a picture's rows");
         at += n;
+    }
+    if (piece > kWindowTokens) {   // (chunks of 500, 2 of 450 and, after the restore point's, one of its size)
+        const int point = 500, rest = 450;
+        const std::vector<int32_t> tokens = make_tokens(point + 2 * rest);
+        std::vector<float> state, want_state, want;
+        const std::vector<float> got = whole.run_long(tokens, at, point, state);
+        for (int first = 0; first < (int) tokens.size();) {
+            const int n = first == 0 ? point : rest;
+            want = split.run({tokens.begin() + first, tokens.begin() + first + n}, at + first, n, 1);
+            if (first == 0)
+                want_state = split.get_state();
+            first += n;
+        }
+        check_close(got, want, kLentLimit, "a long run's scores against those of its chunks alone");
+        check_close(state, want_state, kLentLimit, "its state at a restore point");
+        at += (int64_t) tokens.size();
+        check_scores(1);
     }
     check(split.take_odd_experts(devices[0], err) && split.lend_odd_experts(err), "the first GPU lends experts " + err);
     std::vector<int> sizes = {1, 4};

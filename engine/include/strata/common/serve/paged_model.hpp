@@ -128,9 +128,6 @@ struct PagedModelFacts {
     int restore_points = 0;
     /// Whether a prompt read given up inside a chunk (PromptControl::should_stop) can go back to where it started.
     bool keeps_read_start = false;
-    /// A prompt read keeps the restore points inside it as it goes past them (PromptControl::points), so that none
-    /// needs a chunk that ends there.
-    bool keeps_points_inside = false;
     /// where every prompt read also keeps the model's own checkpoints (keep_restore_point, whatever restore_points
     /// is); the default keeps none
     strata::core::CheckpointPlacement checkpoints;
@@ -166,6 +163,9 @@ struct PagedModelFacts {
     /// That round may run on a thread of its own beside propose, which then only starts it: propose and the round share
     /// no data on the host, and the round leaves the drafter's experts where they are.
     bool adapts_beside_guessing = false;
+    /// The most restore points inside a read that read_prompt keeps on its way (PromptControl::points); the engine ends
+    /// its reads at the others.
+    int points_while_reading = 0;
     /// The adaptive tier lets an expert take the place of one of another layer (choose_swaps_across_layers): one
     /// card runs all layers, and all experts have the same size.
     bool swaps_across_layers = false;
@@ -366,9 +366,6 @@ public:
     }
     /// Lets the engine steer a prompt read while the model runs it; the model asks where it can.
     struct PromptControl {
-        /// The restore points inside the read, in order, which the model keeps itself, as keep_restore_point does (only
-        /// with PagedModelFacts::keeps_points_inside). A read that fails or is given up may have kept none.
-        std::vector<strata::core::MarkAt> points;
         /// Called after each chunk (or run of chunks) read, `n` tokens from `pos0`; false (and `err`) stops the read.
         std::function<bool(int64_t pos0, int64_t n, std::string& err)> on_chunk;
         /// Asked at the chunk ends after a run's first: true ends the run there, keeping the chunks read.  Null:
@@ -379,6 +376,10 @@ public:
         /// Gets the position the read has reached, estimated within a chunk from the layers the GPU has finished.
         /// Called on one thread at a time, at least twice a second where the model can.
         std::function<void(int64_t)> on_progress;
+        /// The restore points after `from` and before `from + n` that the model keeps as it goes past them, as
+        /// keep_restore_point would, in rising order: at most PagedModelFacts::points_while_reading.
+        /// A read that fails or is given up may have kept none.
+        std::vector<strata::core::MarkAt> points;
     };
     /// Tells the model that the engine will read `ids` from position `from` on (all but the last token) as soon as it
     /// has made room for them, so that it may fetch meanwhile what the read needs from the SSD.  The read may not come.

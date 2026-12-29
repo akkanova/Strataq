@@ -40,6 +40,8 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
     scores a drafter's output layer (`q8_0_screen.cu`);
   - the prompt attention in which eight neighbouring tokens read their cells once
     (`engine/src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh`), itself adapted from ninfer;
+  - for Mistral 5 Nano's prompts, the products of MXFP4 experts (`engine/src/common/kernels/prefill/moe_mxfp4_i8.cu`)
+    and the idea to copy each layer's experts once for many chunks (`engine/src/models/nemochonk/prompt.cpp`);
   - the ideas of its peer mode, in which a second GPU computes experts while the first runs every layer
     (`engine/src/models/qwen38/lent_window.cpp`), and of moving experts while the drafter guesses;
   - the lookup that continues tables and lists (`engine/src/common/spec/series_drafter.cpp`), and how a lookup follows
