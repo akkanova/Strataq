@@ -74,7 +74,7 @@ The `WindowPlanner` chooses each window by the time it measured (`DraftPolicy` e
   `strata-ds41`. `--lookahead` (default 7), `--rows`, `--mtp-max-t` and the confidence limits (`--draft-confidence-pct`,
   `--draft-cumulative-pct`; request keys `dspark_conf`, `dspark_cum` / `spec_cum`, `spec`) still cap it.
 - A lookup is checked instead of asking the drafter when it should write more tokens per millisecond.
-- If even the drafter's first guess rarely pays, it pauses for 128 steps.
+- If even the drafter's first guess rarely pays, it pauses for 256 steps.
 
 Steps of one conversation teach the costs; steps of several only teach the shares of kept guesses. A new conversation
 starts with the costs that the last one learned.

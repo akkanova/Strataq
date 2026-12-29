@@ -11,13 +11,14 @@ constexpr double kScaleShare = 0.05;    // by which each step moves the scale of
 constexpr double kMostWeight = 20;      // of a size's measurements, each of which weighs 1
 constexpr double kCostFade = 0.985;     // of the weights with each step, so that a size measured dear once is tried again
 constexpr double kLineWeight = 5;       // of the line in a size's cost
-constexpr double kRateFade = 0.97;      // of the drafter's tokens and ms with each step
+constexpr double kRateFade = 0.98;      // of the drafter's tokens and ms with each step
 constexpr double kGuessFade = 0.995, kLookupFade = 0.97;   // of the counted guesses with each window
 constexpr double kForget = 0.99;         // of the lookups' with each step, so that what failed is tried again
 constexpr double kFirstGuessWeight = 4, kFirstLookupWeight = 4;
 constexpr double kMargin = 0.03;        // by which a lookup must beat the drafter
 constexpr double kNewSizeDiscount = 0.8;   // a window larger than all before is tried when it may pay
-constexpr int kTrialSteps = 24, kPauseSteps = 128;   // of the drafter
+constexpr int kTrialSteps = 64, kPauseSteps = 256;   // of the drafter
+constexpr double kPauseMargin = 0.05;                // by which steps without it must beat it
 // A repeat's guesses hold the more often the longer it is; these are the shares before any was checked.
 constexpr double kFirstRepeatRate[] = {0.5, 0.75, 0.9, 0.96}, kFirstSeriesRate = 0.95;
 constexpr double kFirstChainRate[] = {0.45, 0.65, 0.8, 0.9};
@@ -95,7 +96,7 @@ bool DraftPolicy::keep_guess(Chain& chain, float p) const {
 
 bool DraftPolicy::choose_drafting() {
     if (pause_ == 0 && drafting_.steps >= kTrialSteps &&
-        drafting_.get_ms_per_token() > (1 + kMargin) * steps_.get_ms(1)) {
+        drafting_.get_ms_per_token() > (1 + kPauseMargin) * steps_.get_ms(1)) {
         pause_ = kPauseSteps;
         drafting_ = {};
     }
