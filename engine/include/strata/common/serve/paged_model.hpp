@@ -380,6 +380,12 @@ public:
         /// Called on one thread at a time, at least twice a second where the model can.
         std::function<void(int64_t)> on_progress;
     };
+    /// Tells the model that the engine will read `ids` from position `from` on (all but the last token) as soon as it has
+    /// made room for them, so that it may fetch meanwhile what the read needs from the SSD.  The read may not come.
+    virtual void expect_prompt(const std::vector<int64_t>& ids, int64_t from) {
+        (void) ids;
+        (void) from;
+    }
     /// Reads `ids[from, from + n)` into the conversation of `parts`, asking `control` on the way; the drafter reads it
     /// too when `drafting`.  `took` gets the tokens read: fewer than `n` after a yield, when the engine runs other
     /// conversations' decode steps before it reads on; -1 after a failure that left the state past the chunks

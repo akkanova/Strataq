@@ -75,6 +75,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/common/kernels/cuda/whole_row_experts.cu
                           src/models/qwen38/kernels/ngram.cpp
                           src/models/qwen38/ngram/ple_reader.cpp
+                          src/models/qwen38/ngram/row_read_ahead.cpp
                           src/base/platform/direct_file.cpp)
   target_link_libraries(strata_kernels PUBLIC strata_core strata_artifact)
   # Exact gfx1100 prompt scorer (PR1825 method port): optional standalone test,

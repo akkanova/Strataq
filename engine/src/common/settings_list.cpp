@@ -455,6 +455,8 @@ constexpr SettingInfo kSettings[] = {
      "Sends PLE rows raw and dequantizes them on the card (bitwise same output). Off by default."},
     {"ple-copy-stream", Switch, Qwen38, OptIn,
      "Copies the PLE rows on their own stream, falling back safely. Off by default."},
+    {"ple-read-ahead", Switch, Qwen38, Default,
+     "Reads a prompt's n-gram rows from the SSD as soon as the prompt is known. On by default."},
     {"pool-cores", Text, Qwen38, OptIn,
      "Pins the CPU pool workers to this list of logical processors, in order. Experimental; off by default."},
     {"prefill-cpu-share", Number, Qwen38, Default,

@@ -236,6 +236,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
             back = p;
             most = start;
         }
+    model_.expect_prompt(ids, most);   // (the pauses below take a while)
     if (back == paused_.end())
         std::swap(at_[target], at_[best]);
     Held& h = get_held(target);

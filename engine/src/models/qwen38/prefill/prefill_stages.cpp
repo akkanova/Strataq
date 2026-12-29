@@ -4,6 +4,66 @@
 
 namespace strata::prefill {
 
+StateCopier::~StateCopier() {
+    (void) finish();
+    const core::OnDevice on_device(device_);
+    for (Slot& slot : slots_) {
+        if (slot.memory)
+            strata::core::release_host(slot.memory);
+        if (slot.filled)
+            (void) gpu::destroy_event(slot.filled);
+    }
+}
+
+bool StateCopier::copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream) {
+    if (bytes == 0)
+        return true;
+    Slot& slot = slots_[next_];
+    next_ = (next_ + 1) % slots_.size();
+    if (slot.emptied.valid() && !slot.emptied.get())
+        return false;
+    if (slot.bytes < bytes) {
+        if (slot.memory)
+            strata::core::release_host(slot.memory);
+        slot.memory = nullptr;
+        slot.bytes = 0;
+        if (strata::core::allocate_host(&slot.memory, bytes, cudaHostAllocDefault,
+                                        {"other", "Device allocations", "Transfer buffers"}) != cudaSuccess)
+            return false;
+        slot.bytes = bytes;
+    }
+    if ((slot.filled == nullptr &&
+         gpu::create_event_with_flags(&slot.filled, cudaEventDisableTiming) != cudaSuccess) ||
+        gpu::copy_async(slot.memory, from, bytes, cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+        gpu::record_event(slot.filled, stream) != cudaSuccess)
+        return false;
+    slot.emptied = worker_.submit(std::packaged_task<bool()>([this, &slot, &to, offset, bytes] {
+        const core::OnDevice on_device(device_);
+        if (gpu::synchronize_event(slot.filled) != cudaSuccess || !take_sizes() || to.size() < offset + bytes)
+            return false;
+        std::memcpy(to.data() + offset, slot.memory, bytes);
+        return true;
+    }));
+    return true;
+}
+
+bool StateCopier::finish() {
+    bool ok = true;
+    for (Slot& slot : slots_)
+        if (slot.emptied.valid())
+            ok = slot.emptied.get() && ok;
+    return take_sizes() && ok;
+}
+
+/// Waits until the vectors have their sizes (on the worker's thread, or while it has no jobs).
+bool StateCopier::take_sizes() {
+    bool ok = true;
+    for (std::future<bool>& done : sizing_)
+        ok = done.get() && ok;
+    sizing_.clear();
+    return ok;
+}
+
 bool Prefill::Impl::advance_with_copies(int64_t T, const PointCopies& copies, std::initializer_list<StateRegion> state,
                                         const std::function<bool(int64_t first, int64_t count)>& advance,
                                         std::string& err) {
@@ -12,14 +72,14 @@ bool Prefill::Impl::advance_with_copies(int64_t T, const PointCopies& copies, st
         if (point.rows > at && !advance(at, point.rows - at))
             return false;
         at = std::max(at, point.rows);
-        uint8_t* to = point.copy;
+        size_t offset = point.offset;
         for (const auto& [from, bytes] : state) {
-            if (up_ring.d2h_sync(to, from, bytes, cs) != cudaSuccess) {
+            if (!state_copier->copy(*point.to, offset, from, bytes, cs)) {
                 err = "prefill: a restore point's copy of the running state failed";
                 return false;
             }
             core::count_gpu_traffic(device, 0, bytes);
-            to += bytes;
+            offset += bytes;
         }
     }
     return at >= T || advance(at, T - at);

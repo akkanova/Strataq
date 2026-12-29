@@ -130,8 +130,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
                            m.region_bytes / ((uint64_t) (3 * g.hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     const int32_t prev0[2] = {prev[0], prev[1]};
-    auto ple_gather = [&m, &ss, tokens, n, prev0, C](int64_t c0, int buf, std::string& e) -> bool {
+    auto ple_gather = [this, &m, &ss, tokens, n, pos0, prev0, C](int64_t c0, int buf, std::string& e) -> bool {
         const int64_t T = std::min(C, n - c0);
+        if (wait_for_rows)
+            wait_for_rows(pos0 + c0 + T);
         auto at = [&](int64_t i) { return i < 2 ? prev0[i] : (int32_t) tokens[i - 2]; };   // prev0, then the tokens
         int32_t pv[2] = {at(c0), at(c0 + 1)};
         for (int64_t t = 0; t < T; ++t) {
@@ -155,6 +157,20 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it
     int ple_buf = 0;
 
+    struct CopiesArrive {   // however the run ends: the points' owner may drop them then
+        StateCopier* copier = nullptr;
+        ~CopiesArrive() { if (copier) (void) copier->finish(); }
+    } copies_arrive;
+    if (!points.empty()) {
+        if (!m.state_copier)
+            m.state_copier = std::make_unique<StateCopier>(m.device);
+        copies_arrive.copier = m.state_copier.get();
+        for (core::RunningStateCopy* point : points)
+            m.state_copier->prepare([point, &ss, &g] {
+                std::string ignored;
+                return core::resize_running_copy(ss, g, *point, ignored);
+            });
+    }
     if (hand_in_ == nullptr) stopped_at_ = -1;
     for (int64_t c0 = 0; c0 < n; c0 += C) {
         if (is_stopped(err)) return false;
@@ -353,7 +369,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             Impl::PointCopies copies;
             for (core::RunningStateCopy* point : points)
                 if (point->at > p0 && point->at <= p0 + T)
-                    copies.push_back({point->at - p0, (point->*part).data() + offset});
+                    copies.push_back({point->at - p0, &(point->*part), offset});
             return copies;
         };
         int64_t qsa_index = 0, gdn_index = 0;
@@ -1857,6 +1873,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         }
         std::fprintf(stderr, "strata KV prefetch: %lld layer prefixes, single existing staging pool\n",
                      (long long) kv_prefetches);
+    }
+    if (!points.empty() && !m.state_copier->finish()) {
+        err = "prefill: a restore point's copy of the running state failed";
+        return false;
     }
     stats_.ms_total += ms_since(t_start);
     if (strata::kernels::qsa_two_pass_on()) {   // STRATA_SELECT_TWO_PASS: what the two-pass scorer did in this prompt

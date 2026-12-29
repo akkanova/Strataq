@@ -175,9 +175,13 @@ public:
     /// Gets the estimated prompt position as this stage goes through a chunk: from the layers its GPU has finished.
     std::function<void(int64_t)> on_progress;
 
+    /// Waits until the n-gram rows of the positions before `upto` are in their table's cache, as far as somebody reads
+    /// them ahead (ngram::RowReadAhead).  Called on a thread, before the path asks the table for them.  Null: nobody.
+    std::function<void(int64_t upto)> wait_for_rows;
+
     /// Restore points inside the next run, in order: each gets the running state after its `at` tokens as the walk
-    /// goes past them (conversation_snapshot.hpp's resize_running_copy sized it).  So a point costs no chunk of its own,
-    /// which would copy most of its experts again.  Only where `copies_points()`.
+    /// goes past them, which is whole when `run` returns true.  So a point costs no chunk of its own, which would copy
+    /// most of its experts again.  Only where `copies_points()`.
     std::vector<core::RunningStateCopy*> points;
     /// Tells whether `run` fills in `points`: the chunk-major walk of one CUDA card does.
     bool copies_points() const;
