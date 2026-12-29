@@ -64,7 +64,18 @@ bool StateCopier::take_sizes() {
     return ok;
 }
 
-bool Prefill::Impl::advance_with_copies(int64_t T, const PointCopies& copies, std::initializer_list<StateRegion> state,
+bool Prefill::Impl::copy_state_to(const PointCopy& copy, const std::vector<StateRegion>& state) {
+    size_t offset = copy.offset;
+    for (const auto& [from, bytes] : state) {
+        if (!state_copier->copy(*copy.to, offset, from, bytes, cs))
+            return false;
+        core::count_gpu_traffic(device, 0, bytes);
+        offset += bytes;
+    }
+    return true;
+}
+
+bool Prefill::Impl::advance_with_copies(int64_t T, const PointCopies& copies, const std::vector<StateRegion>& state,
                                         const std::function<bool(int64_t first, int64_t count)>& advance,
                                         std::string& err) {
     int64_t at = 0;
@@ -72,14 +83,9 @@ bool Prefill::Impl::advance_with_copies(int64_t T, const PointCopies& copies, st
         if (point.rows > at && !advance(at, point.rows - at))
             return false;
         at = std::max(at, point.rows);
-        size_t offset = point.offset;
-        for (const auto& [from, bytes] : state) {
-            if (!state_copier->copy(*point.to, offset, from, bytes, cs)) {
-                err = "prefill: a restore point's copy of the running state failed";
-                return false;
-            }
-            core::count_gpu_traffic(device, 0, bytes);
-            offset += bytes;
+        if (!copy_state_to(point, state)) {
+            err = "prefill: a restore point's copy of the running state failed";
+            return false;
         }
     }
     return at >= T || advance(at, T - at);
@@ -453,10 +459,7 @@ bool Prefill::Impl::run_qsa_layer(const core::LayerView& v, const core::QsaState
             }
             return true;
         };
-        const size_t key_bytes = (size_t) kIdxK * sizeof(float);
-        if (!advance_with_copies(T, tails, {{st.idx_tail, (size_t) (s.idx_block - 1) * key_bytes},
-                                            {st.idx_dead, key_bytes}, {st.idx_block_pos, sizeof(int32_t)}},
-                                 append, err))
+        if (!advance_with_copies(T, tails, get_indexer_state(st, s), append, err))
             return false;
     } catch (const std::exception& e) {
         err = std::string("prefill indexer: ") + e.what();

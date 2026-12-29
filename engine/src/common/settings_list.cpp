@@ -378,7 +378,7 @@ constexpr SettingInfo kSettings[] = {
     {"hc-req8", Switch, Qwen38, OptIn,
      "Requantizes the hyper-connection projections to int8 at load to save VRAM; changes output. Off."},
     {"hc-upmix", Switch, Qwen38, Default,
-     "Turns on the hyper-connection up-mix prompt path. Per-card defaults: gfx1151 (Windows), sm_121."},
+     "Turns on the hyper-connection up-mix prompt path. Per-card defaults: gfx1151 (Windows), sm_86, sm_121."},
     {"hcd-exact", Switch, Qwen38, Default,
      "Uses a matrix-core kernel for the hyper-connection down projection, bitwise like hipBLASLt. On: gfx1151."},
     {"head-host", Switch, Qwen38, OptIn,

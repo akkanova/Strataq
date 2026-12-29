@@ -1611,9 +1611,13 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     conv_.sp.should_stop = control.should_stop;
     // A read stopped inside a chunk has overwritten the running state: what it was at `from` becomes a restore point.
     std::optional<PartState> start;
-    if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_lead(parts).checkpoint_enabled &&
-        !save_part_state(get_lead(parts), from, start.emplace(), err))
-        return false;
+    if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_lead(parts).checkpoint_enabled) {
+        start.emplace().at = from;
+        if (conv_.sp.copies_points())   // (beside the read)
+            conv_.sp.start = &*start;
+        else if (!save_part_state(get_lead(parts), from, *start, err))
+            return false;
+    }
     std::vector<PartState> points(control.points.size());   // (facts.keeps_points_inside: one card has all layers)
     for (size_t i = 0; i < points.size(); ++i) {
         points[i].at = control.points[i].pos;
@@ -1621,6 +1625,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     }
     bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
     conv_.sp.points.clear();
+    conv_.sp.start = nullptr;
     last.on_progress = nullptr;
     conv_.sp.should_stop = nullptr;
     last.on_chunk = nullptr;
@@ -1630,7 +1635,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
         took = -1;
     const PartStates at_start{start ? &*start : nullptr};
     if (std::string why; !ok && !refused && start && err == "cancelled" &&
-                         !keep_restore_point_from(parts, ids, from, false, &at_start, why))
+                         !keep_restore_point_from(parts, ids, from, false, &at_start, why, &*start))
         std::fprintf(stderr, "warning: strata: the stopped prompt's restore point at token %lld was not kept: %s\n",
                      (long long) from, why.c_str());
     if (!ok && keep_on_stop && refused && read_by_all > from)

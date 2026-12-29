@@ -161,19 +161,35 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         StateCopier* copier = nullptr;
         ~CopiesArrive() { if (copier) (void) copier->finish(); }
     } copies_arrive;
-    if (!points.empty()) {
+    // the restore points' copies of the running state, and the start's, which is a point at the first chunk's first row
+    std::vector<core::RunningStateCopy*> state_copies = points;
+    if (start != nullptr)
+        state_copies.insert(state_copies.begin(), start);
+    core::ConversationStateSizes state_sizes;
+    if (!state_copies.empty()) {
+        if (!core::conversation_session_sizes(g, ss, state_sizes, err))
+            return false;
         if (!m.state_copier)
             m.state_copier = std::make_unique<StateCopier>(m.device);
         copies_arrive.copier = m.state_copier.get();
-        for (core::RunningStateCopy* point : points)
-            m.state_copier->prepare([point, &ss, &g] {
+        for (core::RunningStateCopy* copy : state_copies)
+            m.state_copier->prepare([copy, &ss, &g] {
                 std::string ignored;
-                return core::resize_running_copy(ss, g, *point, ignored);
+                return core::resize_running_copy(ss, g, *copy, ignored);
             });
     }
+    const size_t indexer_bytes = state_sizes.tail + state_sizes.dead + state_sizes.block_pos;
+    // where a part of the running state is in a copy's vector for it (conversation_snapshot.hpp)
+    const auto get_gdn_offset = [&](int64_t ordinal) {
+        return (size_t) (ordinal - ss.gdn_ord0) * gdn_floats * sizeof(float);
+    };
+    const auto get_indexer_offset = [&](int64_t ordinal) {
+        return (ss.ple_hist ? state_sizes.ple : 0) + (size_t) (ordinal - ss.qsa_ord0) * indexer_bytes;
+    };
     if (hand_in_ == nullptr) stopped_at_ = -1;
     for (int64_t c0 = 0; c0 < n; c0 += C) {
-        if (is_stopped(err)) return false;
+        // (with `start` a run is given up in a layer, where what is left of the state before it can be copied)
+        if ((start == nullptr || c0 > 0) && is_stopped(err)) return false;
         m.pacer.restart();
         // the first stage: end the run before this chunk (every chunk before it is handed on; the caller's drain
         // waits for the later stages to read them)
@@ -359,20 +375,32 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             return false;
         }
 
-        // where the restore points of this chunk take their copies of a part of the running state: `part` gets a
-        // copy's bytes for it, at the offset the part has there (conversation_snapshot.hpp)
-        core::ConversationStateSizes state_sizes;
-        if (!points.empty() && !core::conversation_session_sizes(g, ss, state_sizes, err))
-            return false;
-        const size_t indexer_bytes = state_sizes.tail + state_sizes.dead + state_sizes.block_pos;
+        int64_t qsa_index = 0, gdn_index = 0;
+        // the copies this chunk takes of a part of the running state, at `offset` in their vector `part`
         const auto get_copies = [&](std::vector<uint8_t> core::RunningStateCopy::*part, size_t offset) {
             Impl::PointCopies copies;
-            for (core::RunningStateCopy* point : points)
-                if (point->at > p0 && point->at <= p0 + T)
-                    copies.push_back({point->at - p0, &(point->*part), offset});
+            for (core::RunningStateCopy* copy : state_copies)
+                if (copy == start ? c0 == 0 : copy->at > p0 && copy->at <= p0 + T)
+                    copies.push_back({copy == start ? 0 : copy->at - p0, &(copy->*part), offset});
             return copies;
         };
-        int64_t qsa_index = 0, gdn_index = 0;
+        // Copies to `start` what the layers from `layer` on still hold of it, as the run is given up there
+        const auto finish_start = [&](int64_t layer) {
+            if (start == nullptr || c0 > 0)
+                return true;
+            bool ok = true;
+            if (layer <= 1 && ss.ple_hist != nullptr)
+                ok = m.state_copier->copy(start->unpaged, 0, ss.ple_hist, state_sizes.ple, m.cs);
+            for (int64_t j = ss.gdn_ord0; ok && j < ss.gdn_ord0 + ss.gdn_alloc; ++j)
+                if (j >= gdn_index)
+                    ok = m.state_copier->copy(start->gdn, get_gdn_offset(j), ss.gdn_state + get_gdn_offset(j) / 4,
+                                              gdn_floats * sizeof(float), m.cs);
+            for (int64_t j = ss.qsa_ord0; ok && j < ss.qsa_ord0 + ss.qsa_alloc; ++j)
+                if (j >= qsa_index)
+                    ok = m.copy_state_to({0, &start->unpaged, get_indexer_offset(j)},
+                                         m.get_indexer_state(ss.qsa_states[j], s));
+            return ok && m.state_copier->finish();
+        };
         for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
         int64_t kv_pending = -1;
         auto kv_prefetch_after = [&](int64_t layer, int64_t ordinal) -> bool {
@@ -663,7 +691,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             if (T >= kPacedTokens) {
                 const int64_t finished = m.pacer.finish_step(cs);
                 if (on_progress) on_progress(p0 + T * finished / (LE - LB + 1));
-                if (next_ == nullptr && hand_in_ == nullptr && is_stopped(err)) return false;
+                if (next_ == nullptr && hand_in_ == nullptr && is_stopped(err)) {
+                    if (!finish_start(l))
+                        err = "prefill: the copy of the running state before a stopped read failed";
+                    return false;
+                }
             }
             core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
             if (l > LB) pf_step("reading the prompt (batched, step sync): the experts and the rest of layer", l - 1);
@@ -698,8 +730,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // ======================= GDN =======================
                     float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
                     const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
-                    const size_t row = (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats * sizeof(float);
-                    if (!m.run_gdn_layer(v, state, T, ld_y, get_copies(&core::RunningStateCopy::gdn, row), pt, err))
+                    if (!m.run_gdn_layer(v, state, T, ld_y,
+                                         get_copies(&core::RunningStateCopy::gdn, get_gdn_offset(gdn_index)), pt, err))
                         return false;
                     ++gdn_index;
                 } else if (half == 0) {
@@ -712,10 +744,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     qsa_opts.kv_pending = &kv_pending;
                     qsa_opts.kv_qsa_index = qsa_index;
                     qsa_opts.pf_step = pf_step;
-                    const size_t indexer = (ss.ple_hist ? state_sizes.ple : 0) +
-                                           (size_t) (qsa_index - ss.qsa_ord0) * indexer_bytes;
                     if (!m.run_qsa_layer(v, ss.qsa_states[qsa_index], s, l, p0, T, qsa_opts,
-                                         get_copies(&core::RunningStateCopy::unpaged, indexer), pt, err))
+                                         get_copies(&core::RunningStateCopy::unpaged, get_indexer_offset(qsa_index)),
+                                         pt, err))
                         return false;
                     ++qsa_index;
                     if (!kv_prefetch_after(l + 1, qsa_index))
@@ -1874,7 +1905,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         std::fprintf(stderr, "strata KV prefetch: %lld layer prefixes, single existing staging pool\n",
                      (long long) kv_prefetches);
     }
-    if (!points.empty() && !m.state_copier->finish()) {
+    if (!state_copies.empty() && !m.state_copier->finish()) {
         err = "prefill: a restore point's copy of the running state failed";
         return false;
     }

@@ -951,9 +951,17 @@ struct Prefill::Impl {
     using StateRegion = std::pair<const void*, size_t>;
     /// Runs `advance(first, count)`, which moves the running state in `state` past that many of the chunk's rows, over
     /// all `T` rows, in spans that end at `copies`, and there copies `state`'s regions, one after the other.
-    bool advance_with_copies(int64_t T, const PointCopies& copies, std::initializer_list<StateRegion> state,
+    bool advance_with_copies(int64_t T, const PointCopies& copies, const std::vector<StateRegion>& state,
                              const std::function<bool(int64_t first, int64_t count)>& advance, std::string& err);
 
+    /// Queues one of those copies.
+    bool copy_state_to(const PointCopy& copy, const std::vector<StateRegion>& state);
+    /// Gets a QSA layer's indexer state: its tail, dead key and block position.
+    static std::vector<StateRegion> get_indexer_state(const core::QsaState& st, const strata::kernels::QsaShapes& s) {
+        const size_t key_bytes = (size_t) s.idx_dim * sizeof(float);
+        return {{st.idx_tail, (size_t) (s.idx_block - 1) * key_bytes}, {st.idx_dead, key_bytes},
+                {st.idx_block_pos, sizeof(int32_t)}};
+    }
     bool run_ple_block(const strata::kernels::PleWeights& pw, float* ple_hist, void* ple_scratch, int64_t T,
                        bool ple_batch, const PointCopies& copies, PfTimer& pt, double& ms_ple, std::string& err);
     bool run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,

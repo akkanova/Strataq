@@ -15,10 +15,10 @@
 // How it rounds, against the FP32 reference:
 //   - q.k, int8: a query row becomes 15-bit integers under one scale, in two int8 halves (128 hi + lo).  The sums over
 //     the stored codes are exact, and the key's four scales are applied in FP32;
-//   - q.k, FP16: the query is rounded to FP16, the products are summed in FP32;
-//   - p.v: a stage's 64 (FP16 K/V: 32) keys are summed in FP16, which the RTX 30 series does twice as fast as in FP32,
-//     then joined to an FP32 total.  The probabilities go in over a power of two that is chosen by the stage's largest
-//     value (`get_prob_unit`), so that a sum stays within FP16.
+//   - q.k, FP16: the query is split into two FP16 parts (22 bits), and the products are summed in FP32;
+//   - p.v: V is FP16 (int8 codes times their scale round to it) and so are the probabilities; the products are summed in
+//     FP32.  (Basalt-Ampere sums the 64 keys of a stage in FP16 for int8 K/V, as the RTX 30 series' tensor cores are twice
+//     as fast then.  That was no faster here and its errors were 2 to 8 times as large: docs/ENGINE_NOTES_RTX_3000.md.)
 namespace block_union {
 
 constexpr int kQueries = 8;         // that share a block, one warp each
@@ -73,11 +73,10 @@ template <> struct Smem<false> {
     };
     union {
         Stage stage[2];
-        alignas(16) uint16_t queries[kQueries * kHeads * HD];
+        alignas(16) uint16_t queries[2][kQueries * kHeads * HD];   // before the walk: the high and the low parts
     };
     alignas(16) Block blocks[4][kKeys / 4];
     long long place[2][kKeys / 4];
-    unsigned v_max[8];   // per warp: the largest magnitude in its part of the stage's V, as FP16 bits
 };
 static_assert(sizeof(Smem<true>) <= 101376, "more than a processor's shared memory");
 
@@ -106,11 +105,6 @@ __device__ __forceinline__ void load_x4_transposed(unsigned* r, const void* from
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];\n"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(shared_address(from)));
 }
-__device__ __forceinline__ void mma_half(unsigned* c, const unsigned* a, const unsigned* b) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
-                 : "+r"(c[0]), "+r"(c[1])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
-}
 #else   // (the launcher refuses such a device)
 template <int BYTES> __device__ __forceinline__ void copy_ahead(void*, const void*) { __trap(); }
 __device__ __forceinline__ void commit_copies() { __trap(); }
@@ -118,7 +112,6 @@ __device__ __forceinline__ void wait_for_copies() { __trap(); }
 __device__ __forceinline__ void load_x2(unsigned&, unsigned&, const void*) { __trap(); }
 __device__ __forceinline__ void load_x4(unsigned*, const void*) { __trap(); }
 __device__ __forceinline__ void load_x4_transposed(unsigned*, const void*) { __trap(); }
-__device__ __forceinline__ void mma_half(unsigned*, const unsigned*, const unsigned*) { __trap(); }
 #endif
 
 __device__ __forceinline__ float exp2_approx(float x) {
@@ -158,18 +151,6 @@ __device__ __forceinline__ void expand_v(Smem<true>& s, const Smem<true>::Stage&
         *reinterpret_cast<uint4*>(s.v16 + swizzle16(row, c)) = make_uint4(out[0], out[1], out[2], out[3]);
         *reinterpret_cast<uint4*>(s.v16 + swizzle16(row, c + 8)) = make_uint4(out[4], out[5], out[6], out[7]);
     }
-}
-/// Gets the largest magnitude, as FP16 bits, in the warp's part of a stage of FP16 V.
-__device__ __forceinline__ unsigned get_v_max(const Smem<false>::Stage& from, int t) {
-    unsigned most = 0u;
-    for (int i = t; i < Smem<false>::kKeys * HD / 8; i += kThreads) {
-        const uint4 x = *reinterpret_cast<const uint4*>(from.v + i * 8);
-        const unsigned word[4] = {x.x, x.y, x.z, x.w};
-#pragma unroll
-        for (int j = 0; j < 4; ++j)
-            most = max(most, max(word[j] & 0x7fffu, (word[j] >> 16) & 0x7fffu));
-    }
-    return get_warp_max(most);
 }
 
 /// Fills in each tile: the blocks its queries selected, ascending, with who selected which cell.  A query's selection
@@ -293,7 +274,8 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
 
     // the warp's eight head rows, then as matrix columns in registers: as integers under one scale a row, or as FP16
     float qscale[2] = {1.0f, 1.0f};
-    unsigned q_hi[8][2], q_lo[8][2];   // (FP16: the first 128 and the last 128 dimensions)
+    constexpr int kQuerySteps = INT8 ? 8 : 16;   // of 32 or 16 dimensions
+    unsigned q_hi[kQuerySteps][2], q_lo[kQuerySteps][2];
     for (int h = 0; h < kHeads; ++h) {
         float v[8] = {};   // a thread's values of the row
         if (qi < n_q) {
@@ -302,9 +284,18 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
             v[0] = a.x; v[1] = a.y; v[2] = a.z; v[3] = a.w; v[4] = b.x; v[5] = b.y; v[6] = b.z; v[7] = b.w;
         }
         if constexpr (!INT8) {
-            *reinterpret_cast<uint4*>(s.queries + swizzle16(warp * kHeads + h, lane * 8)) = make_uint4(
-                as_bits(__floats2half2_rn(v[0], v[1])), as_bits(__floats2half2_rn(v[2], v[3])),
-                as_bits(__floats2half2_rn(v[4], v[5])), as_bits(__floats2half2_rn(v[6], v[7])));
+            __half2 hi[4], lo[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                hi[i] = __floats2half2_rn(v[2 * i], v[2 * i + 1]);
+                const float2 back = __half22float2(hi[i]);
+                lo[i] = __floats2half2_rn(v[2 * i] - back.x, v[2 * i + 1] - back.y);
+            }
+            const int at = swizzle16(warp * kHeads + h, lane * 8);
+            *reinterpret_cast<uint4*>(s.queries[0] + at) =
+                make_uint4(as_bits(hi[0]), as_bits(hi[1]), as_bits(hi[2]), as_bits(hi[3]));
+            *reinterpret_cast<uint4*>(s.queries[1] + at) =
+                make_uint4(as_bits(lo[0]), as_bits(lo[1]), as_bits(lo[2]), as_bits(lo[3]));
         } else {
             // compared as bits, so that a NaN, larger than every number there, reaches the scale and the output
             unsigned bits = 0u;
@@ -330,16 +321,11 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
     }
     __syncthreads();
 #pragma unroll
-    for (int k = 0; k < 8; ++k) {
+    for (int k = 0; k < kQuerySteps; ++k) {
         const int row = warp * kHeads + (lane & 7), half = (lane >> 3) & 1;
-        if constexpr (INT8) {
-            const int at = swizzle(row, k * 32 + half * 16);
-            load_x2(q_hi[k][0], q_hi[k][1], s.queries[0] + at);
-            load_x2(q_lo[k][0], q_lo[k][1], s.queries[1] + at);
-        } else {
-            load_x2(q_hi[k][0], q_hi[k][1], s.queries + swizzle16(row, k * 16 + half * 8));
-            load_x2(q_lo[k][0], q_lo[k][1], s.queries + swizzle16(row, 128 + k * 16 + half * 8));
-        }
+        const int at = INT8 ? swizzle(row, k * 32 + half * 16) : swizzle16(row, k * 16 + half * 8);
+        load_x2(q_hi[k][0], q_hi[k][1], s.queries[0] + at);
+        load_x2(q_lo[k][0], q_lo[k][1], s.queries[1] + at);
     }
     if constexpr (INT8) {
         qscale[0] = s.qmax[warp * kHeads + 2 * tig];
@@ -411,29 +397,6 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
             }
         }
     };
-    // The unit that a stage's probabilities go in over, so that a sum over the stage stays under 65,520 and so does a
-    // probability.  With e the largest exponent field of the V scales (of V), a scale (a value) is under 2^(e - 14).
-    // Int8: times 127 codes, 64 keys and probabilities of at most 2^(17 - e) that is under 65,024, for e >= 2.
-    // FP16: times 32 keys and probabilities of at most 2^(24 - e) that is 2^15, for e >= 9.
-    const auto get_prob_unit = [&](const typename S::Stage& from) {
-        if constexpr (INT8) {
-            unsigned e = 2u;
-#pragma unroll
-            for (int j = 0; j < 8; ++j) {
-                const unsigned x = (from.vs[lane * 8 + j] >> 10) & 0x1fu;
-                if (x < 0x1fu)   // (get_finite_scale)
-                    e = max(e, x);
-            }
-            return __uint_as_float((get_warp_max(e) + 110u) << 23);   // 2^(e - 17)
-        } else {
-            unsigned most = 0u;
-#pragma unroll
-            for (int w = 0; w < 8; ++w)
-                most = max(most, s.v_max[w]);
-            return __uint_as_float((max(most >> 10, 9u) + 103u) << 23);   // 2^(e - 24)
-        }
-    };
-
     float acc[16][4] = {};
     float best[2] = {-INFINITY, -INFINITY}, top[2] = {0.0f, 0.0f}, sum[2] = {0.0f, 0.0f};
     constexpr float kScale = 1.4426950408889634f / 16.0f;   // log2(e) / sqrt(256)
@@ -460,13 +423,8 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
         const typename S::Stage& now = s.stage[i & 1];
         load(i + 1);
         commit_copies();
-        if constexpr (INT8) {
+        if constexpr (INT8)
             expand_v(s, now, t);
-        } else {
-            const unsigned most = get_v_max(now, t);
-            if (lane == 0)
-                s.v_max[warp] = most;
-        }
         // (a stage without a cell of this warp's query leaves its sums as they are)
         const bool mine = __any_sync(0xffffffffu, lane < kStageBlocks &&
                                                       (s.blocks[i & 3][lane].members & (0x01010101u << warp)));
@@ -501,7 +459,8 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
                 for (int k = 0; k < 16; ++k) {
                     unsigned kf[4];
                     load_x4(kf, now.k + swizzle16(row, k * 16 + (lane >> 4) * 8));
-                    mma16816(score[n], kf, k < 8 ? q_hi[k] : q_lo[k - 8]);
+                    mma16816(score[n], kf, q_hi[k]);
+                    mma16816(score[n], kf, q_lo[k]);
                 }
             }
 #pragma unroll
@@ -535,7 +494,6 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
             top[h] = best[h] == -INFINITY ? 0.0f : best[h];
             alpha[h] = exp2_approx((previous - top[h]) * kScale);   // (scaled after, so no probability passes 1)
         }
-        const float unit = get_prob_unit(now), per_unit = __uint_as_float(0x7f000000u - __float_as_uint(unit));
         unsigned pf[kKeys / 16][2];   // the probabilities, as matrix columns
         float stage_sum[2] = {0.0f, 0.0f};
 #pragma unroll
@@ -549,7 +507,7 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
             const int from = tig * 8 + gid / 2;
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
-                const unsigned pair = as_bits(__floats2half2_rn(pr[2 * j] * per_unit, pr[2 * j + 1] * per_unit));
+                const unsigned pair = as_bits(__floats2half2_rn(pr[2 * j], pr[2 * j + 1]));
                 const unsigned lo = __shfl_sync(0xffffffffu, pair, from), hi = __shfl_sync(0xffffffffu, pair, from + 4);
                 pf[n][j] = __byte_perm(lo, hi, (gid & 1) ? 0x7632 : 0x5410);
             }
@@ -558,7 +516,9 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
         sum[1] = __fmaf_rn(sum[1], alpha[1], stage_sum[1]);
 #pragma unroll
         for (int n = 0; n < 16; ++n) {
-            unsigned part[2] = {0u, 0u};
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+                acc[n][j] *= alpha[j % 2];
 #pragma unroll
             for (int k = 0; k < kKeys / 16; ++k) {
                 unsigned vf[4];
@@ -569,13 +529,7 @@ __global__ void __launch_bounds__(kThreads, 1) walk_union_kernel(const float* __
                 else
                     v = now.v;
                 load_x4_transposed(vf, v + swizzle16(row, dim));
-                mma_half(part, vf, pf[k]);
-            }
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                const __half2 pair = as_half2(part[j / 2]);
-                const float v = __half2float(j % 2 ? __high2half(pair) : __low2half(pair));
-                acc[n][j] = __fmaf_rn(acc[n][j], alpha[j % 2], v * unit);
+                mma16816(acc[n], vf, pf[k]);
             }
         }
     }

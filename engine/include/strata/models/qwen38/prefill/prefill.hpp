@@ -183,6 +183,11 @@ public:
     /// goes past them, which is whole when `run` returns true.  So a point costs no chunk of its own, which would copy
     /// most of its experts again.  Only where `copies_points()`.
     std::vector<core::RunningStateCopy*> points;
+    /// Gets the running state before the next run, for a run that `should_stop` gives up in its first chunk (null:
+    /// nobody needs it).  Each layer's state is copied just before the layer reads the chunk; a run given up copies the
+    /// other layers' then.  Whole when `run` returns, but for another failure than "cancelled".  Only where
+    /// `copies_points()`.
+    core::RunningStateCopy* start = nullptr;
     /// Tells whether `run` fills in `points`: the chunk-major walk of one CUDA card does.
     bool copies_points() const;
 
