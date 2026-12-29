@@ -14,6 +14,7 @@
 
 #include "strata/common/kernels/dp4a.hpp"
 #include "strata/common/kernels/launch_check.hpp"
+#include "strata/common/kernels/mma_card.hpp"
 #include "strata/common/kernels/q8_1_finite.hpp"
 #include "strata/common/kernels/relu_square.cuh"
 #include "strata/common/kernels/s26_tsum.cuh"
@@ -189,8 +190,8 @@ __device__ __forceinline__ void finish_copies() {
     __syncthreads();
 }
 
-/// Multiplies ROWS rows in shared memory by the NC activations at x (x_bytes each): `store(c, r, value)` runs in one lane for
-/// every activation c and row r.  `lane` is below F::kRowLanes.
+/// Multiplies ROWS rows in shared memory by the NC activations at x (x_bytes each): `store(c, r, value)` runs in one
+/// lane for every activation c and row r.  `lane` is below F::kRowLanes.
 ///
 /// With 32 lanes a row the sums are row_dot's.  With 16, a row is three passes: row_dot has the first and the third in
 /// its lower 16 lanes and the second in the upper ones, which warp_sum adds first.
@@ -387,22 +388,7 @@ void launch_up_relu(const NativeExpertLayout& L, const WholeRowExpertCall& c) {
 }
 
 /// Whether the current GPU runs code for Ampere, which has cp.async.
-bool has_ampere_code() {
-    static int known[64];   // 0: not asked yet, 1: no, 2: yes
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
-        cudaGetLastError();
-        return false;
-    }
-    if (known[dev] == 0) {
-        cudaFuncAttributes attributes{};
-        const bool ok = cudaFuncGetAttributes(&attributes, up_relu_kernel) == cudaSuccess;
-        if (!ok)
-            cudaGetLastError();
-        known[dev] = ok && attributes.ptxVersion >= 80 ? 2 : 1;
-    }
-    return known[dev] == 2;
-}
+bool has_ampere_code() { return get_mma_card().cc >= 80; }
 
 bool is_layout_known(const NativeExpertLayout& L) {
     const auto is_wide = [](int type) { return type == 8 || type == 14; };
