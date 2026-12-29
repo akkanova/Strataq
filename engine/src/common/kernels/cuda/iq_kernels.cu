@@ -16,6 +16,7 @@
 #include "strata/common/kernels/dp4a.hpp"
 #include "strata/common/kernels/q8_1_finite.hpp"
 #include "strata/common/kernels/s26_tsum.cuh"
+#include "strata/common/kernels/whole_row_experts.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -5396,7 +5397,18 @@ int exp_mode() {
 #endif
 }
 #endif
+// (read at the first call, when the settings of the command line are there)
+static bool are_whole_rows_on() {
+    static const bool on = strata::settings().is_on("whole-row-experts", true);
+    return on;
+}
 int g_exp_phase = 0;   // the bench: 0 all, 1 gate/up + swiglu + quantize only, 2 down only, 3 gate/up only
+static void launch_swiglu_q8_1(const float* gate, const float* up, const int32_t* grp_start, const int32_t* n_groups,
+                               int64_t cap_entries, int64_t n_ff, block_q8_1* hq, cudaStream_t s) {
+    swiglu_q8_1_entries_kernel<<<(unsigned) ((cap_entries * n_ff + 255) / 256), 256, 0, s>>>(
+        gate, up, grp_start, n_groups, (int) n_ff, hq);
+    check("native_expert_grouped/swiglu");
+}
 #if STRATA_EXP_LAYOUTS && !defined(__HIPCC__)
 // The down projection's mode on Turing's default: mode 4 is slower than the CUDA layout once groups have 3+ entries
 // (12 x 3: 36.5 -> 40.8 us, 16 x 4: 56.9 -> 68.9) - windows of 4+ tokens (cap_groups > 30) keep mode 0 there.
@@ -5534,6 +5546,20 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         check("native_expert_grouped (v2k)");
         return;
     }
+    if (are_whole_rows_on() && !g_old_kernels && !g_grouped_v1 && has_whole_row_experts(L)) {
+        const int64_t side_by_side = grid_groups <= 0 ? cap_groups : std::min(grid_groups, cap_groups);
+        const WholeRowExpertCall call = {grp_ptr, grp_start, n_groups, ent_dst, ent_tok, x_q8_1,
+                                         gate, up, hq, out, side_by_side, stream};
+        strata::dispatch::kernel(strata::dispatch::kExpert, 4, L.gu_type, (int) L.n_embd, (int) L.n_ff, L.d_type);
+        if (g_exp_phase != 2) {
+            run_whole_row_experts_up(L, call);
+            if (L.relu_limit <= 0.0f && g_exp_phase != 3)
+                launch_swiglu_q8_1(gate, up, grp_start, n_groups, cap_entries, L.n_ff, hq, s);
+        }
+        if (g_exp_phase == 0 || g_exp_phase == 2)
+            run_whole_row_experts_down(L, call);
+        return;
+    }
     const bool has_gate = L.relu_limit <= 0.0f;
     const NativeExpertLayout GU = has_gate ? L : split_up_rows(L);   // what the gate/up kernels run
     const bool v1 = g_grouped_v1;
@@ -5591,7 +5617,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         }
         if (gs_done) check("native_expert_grouped/gu+swiglu");
     }
-    {   // BW-MEASURE: which gate/up form ran: 1 = fused gate/up/SwiGLU/q8_1 (em 8), 2 = GU_SWIGLU one launch, 3 = separate gate/up + SwiGLU launches
+    {   // BW-MEASURE: which gate/up form ran: 1 = fused gate/up/SwiGLU/q8_1 (em 8), 2 = GU_SWIGLU one launch, 3 = separate gate/up + SwiGLU launches, 4 = whole rows (above)
 #if STRATA_EXP_LAYOUTS
         const int gu_form = fused_gu ? 1 : (gs_done ? 2 : 3);
 #else
@@ -5665,8 +5691,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             hadamard_rows(h, h, cap_entries, L.n_ff, L.had_block, L.d_signs, s);
         quantize_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(h, hq, nh);
     } else {
-        swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
-                                                                                (int) L.n_ff, hq);
+        launch_swiglu_q8_1(gate, up, grp_start, n_groups, cap_entries, L.n_ff, hq, s);
     }
     check("native_expert_grouped/swiglu");
     }
