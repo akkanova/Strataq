@@ -5,6 +5,7 @@
 #include "strata/base/gpu/managed_memory.hpp"
 // src/models/qwen38/paged_model.cpp - strata-qwen4: Qwen3.8 on the shared paged engine (paged_model.hpp): its start
 // and its side of the engine's model interface (strata/common/serve/paged_model.hpp).
+#include "strata/base/platform/large_vector.hpp"
 #include "strata/models/qwen38/ngram/row_read_ahead.hpp"
 #include "strata/models/qwen38/paged_model.hpp"
 
@@ -1441,8 +1442,10 @@ bool PagedQwen::copy_recurrent_state(std::vector<uint8_t>& state, const PagedPar
     strata::core::ConversationStateSizes sizes;
     if (!strata::core::conversation_state_sizes(m_.g, sizes, err))
         return false;
-    if (!to_gpu)
+    if (!to_gpu) {
+        strata::platform::reserve_large(state, sizes.gdn);
         state.resize(sizes.gdn);
+    }
     if (state.size() != sizes.gdn) {
         err = "the checkpoint's recurrent state has the wrong size";
         return false;
