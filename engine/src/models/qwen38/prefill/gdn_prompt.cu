@@ -498,18 +498,6 @@ void check(cudaError_t e, const char* what) {
     std::exit(1);
 }
 
-/// Tells whether these kernels are for `Shape` on the current card: STRATA_GDN_FUSED, or where they were measured.
-template <class Shape> bool is_wanted_here() {
-    static const int asked = strata::settings().tri("gdn-fused");
-    if (asked == 0) return false;
-    int device = 0, major = 0, minor = 0;
-    if (cudaGetDevice(&device) != cudaSuccess ||
-        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
-        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess || major < 8)
-        return false;
-    return asked == 1 || (major == 8 && minor == 6 && Sizes<Shape>::HV == 32);
-}
-
 template <class Shape, int COLS>
 void launch_scan(float* state, const float* history, const float* qkv, const float* conv_w, const Keys* keys,
                  const Control* control, float* y, int T, cudaStream_t stream) {
@@ -528,13 +516,14 @@ bool gdn_conv_recurrence_fused(float* history, const float* qkv, const float* co
                                float l2eps, core::GdnOutGate out_gate, float* y, uint16_t* y16, int64_t T, void* stream,
                                int64_t ld16) {
     constexpr int64_t SMALLEST = 128;   // tokens
+    static const int asked = strata::settings().tri("gdn-fused");
     return core::with_kernel_shape([&]<class Shape>() {
         constexpr int HK = Sizes<Shape>::HK, HV = Sizes<Shape>::HV, C = Sizes<Shape>::C;
         const int64_t steps = (T + STEP - 1) / STEP;
         // the steps' packets take the place of the convolved rows, which are never written out
         const size_t bytes = (size_t) steps * (HK * sizeof(Keys) + HV * sizeof(Control));
         if (T < SMALLEST || bytes > (size_t) T * C * sizeof(float) || (uintptr_t) hbuf % 16 != 0 ||
-            (uintptr_t) qkv % 16 != 0 || !is_wanted_here<Shape>())
+            (uintptr_t) qkv % 16 != 0 || !runs_here_as_measured(asked))
             return false;
         Keys* const keys = reinterpret_cast<Keys*>(hbuf);
         Control* const control = reinterpret_cast<Control*>(keys + HK * steps);

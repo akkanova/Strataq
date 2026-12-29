@@ -677,6 +677,7 @@ struct Prefill::Impl {
     // chunk buffers
     float *emb = nullptr, *R = nullptr, *xn = nullptr, *lo = nullptr, *gated = nullptr, *inj = nullptr;
     float* grs = nullptr;                    // F-1: the hyper-connection read's row scales (T x 4)
+    uint16_t* narrow = nullptr;              // room for the residual's rows in BF16, or null (kernels.hpp, "narrow residual")
     uint16_t *xn16 = nullptr, *lo16 = nullptr;
     float* mixed = nullptr;
     uint16_t *mixed_bf = nullptr, *mixed_h = nullptr;
@@ -929,6 +930,7 @@ struct Prefill::Impl {
         bool xf16 = false;
         bool allow_upmix = false;
         bool detail_marks = false;
+        uint16_t* narrow = nullptr;   ///< the residual's rows where they are BF16 (`Impl::narrow`), else null: they are R
     };
 
     struct QsaStageOpts {
@@ -968,6 +970,8 @@ struct Prefill::Impl {
     }
     bool run_ple_block(const strata::kernels::PleWeights& pw, float* ple_hist, void* ple_scratch, int64_t T,
                        bool ple_batch, const PointCopies& copies, PfTimer& pt, double& ms_ple, std::string& err);
+    bool write_read_narrow(uint16_t* rows, const float* bo, const core::LayerView& v, int half, int64_t T,
+                           std::string& err);
     bool run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,
                      const HcReadOpts& opts, PfTimer& pt, std::string& err);
     bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y,

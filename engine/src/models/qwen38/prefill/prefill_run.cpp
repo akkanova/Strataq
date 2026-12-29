@@ -42,6 +42,11 @@ inline bool pf_dm16() {
     static const bool on = strata::settings().is_on("pf-dm16", false);
     return on;
 }
+// STRATA_PF_NARROW_RESIDUAL: the residual's rows as BF16 (prefill/kernels.hpp), rounded after every half's write
+bool narrow_residual() {
+    static const int asked = strata::settings().tri("pf-narrow-residual");
+    return runs_here_as_measured(asked);
+}
 inline bool hc_upmix() {
     static const bool v = strata::settings().is_on("hc-upmix", false);
     return v;
@@ -679,6 +684,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         };
         host_setup_ms += ms_since(tsetup);
         bool normed = false;   // F-2: the previous half's write already normed R for this half (grs, xn16)
+        // the residual's rows as BF16 from the first read on that no n-gram rows come after, until the last write
+        uint16_t* narrow = nullptr;
         // #579 #613 (opt-in diagnosis, STRATA_PF_STEP_SYNC=1): the compute and copy streams are waited for after each
         // step named below, a step that took over 250 ms is logged, and a stall's report names the step it is in.
         // Slower (a sync per step); the bytes are the same.
@@ -731,6 +738,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     hc_upmix() && T >= std::max(pf_switch_min_t(), hc_upmix_min_t()) && !gr_unfused() && !m.lo16_lo &&
                     !m.mixed_bf_lo;
                 hc_opts.detail_marks = true;
+                if (!narrow && !normed && narrow_residual() && m.narrow && hc_opts.allow_upmix && !xf16 && ldx == D &&
+                    !m.xn16_lo && !(l == 0 && ple_on)) {
+                    pt.mark(kPfHc, cs);
+                    narrow = m.narrow;
+                    gr_narrow(m.R, narrow, T, cs);
+                }
+                hc_opts.narrow = narrow;
                 if (!m.run_hc_read(v, l, half, T, normed, hc_opts, pt, err))
                     return false;
                 if (half == 0 && !core::is_qsa_layer(g, l)) {
@@ -1782,7 +1796,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     wnn = need(vn, half == 0 ? "hc_ffn_norm.weight" : "hc_attn_norm.weight", err);
                     if (!wnn) return false;
                 }
-                if (wnn) {
+                if (narrow && fuse) {
+                    if (!m.write_read_narrow(narrow, m.bo, core::LayerView(*m.wt, nl), half ^ 1, T, err)) return false;
+                    normed = true;
+                } else if (narrow) {
+                    gr_write_wide(narrow, m.bo, m.inj, m.R, T, m.cs);
+                    narrow = nullptr;
+                } else if (wnn) {
                     gr_write_norm_rs(m.R, m.bo, m.inj, HC, (const float*) wnn->data, EPS, m.grs, m.xn16, T, m.cs,
                                      m.xn16_lo, ldx, xf16);
                     normed = true;

@@ -25,12 +25,30 @@ void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint1
 /// gr_mix with xn recomputed from R, rs and w_norm exactly as gr_norm computes it (the same bits).
 void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
               int64_t T, void* stream, uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
-/// F-2: gr_write, then gr_norm_rs of the next half (its norm weights) over the rows just written - the same bits as
-/// the two calls, without reading R back.
 /// S23 (opt-in STRATA_HC_UPMIX=1): the up projection (lo16 x w_up^T, BF16, FP32 accumulate) with gr_mix_r as its
 /// epilogue - `gated` is never written.  gfx11 and CUDA sm_80+; false (nothing launched) elsewhere.
-bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
+/// `Residual`: float, or on CUDA uint16_t for the rows of the narrow residual, where `mixed` may be null.
+template <class Residual>
+bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const Residual* R, const float* rs, const float* w_norm,
               float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
+
+/// Tells whether a prompt kernel should run that was measured only for Qwen4-35B-A3B on compute capability 8.6: there by
+/// default, and with `asked` (a setting's 1 or 0; -1: not set) on any card from 8.0 on, or never.
+bool runs_here_as_measured(int asked);
+
+/// The narrow residual: the prompt chunk's rows R as BF16 rows [T][HC][N] instead of FP32.
+/// rows = bf16(R)
+void gr_narrow(const float* R, uint16_t* rows, int64_t T, void* stream);
+/// A half's write, rows = bf16(rows + bo 2 sigmoid(inj / hc)) (`bo` null: no write), and the start of the next half's
+/// read in one pass: gr_norm_rs's rs and xn16 of the rows (FP32 sums), and `inj` [T][HC] replaced by the next half's
+/// inject product of the normalized FP32 rows with `w_inj` (BF16 [HC][D]).  Every row pointer 16-byte aligned.
+void gr_write_read_narrow(uint16_t* rows, const float* bo, float* inj, const float* w_norm, const uint16_t* w_inj,
+                          float eps, float* rs, uint16_t* xn16, int64_t T, void* stream);
+/// The last half's write, back to FP32: R = rows + bo 2 sigmoid(inj / hc)
+void gr_write_wide(const uint16_t* rows, const float* bo, const float* inj, float* R, int64_t T, void* stream);
+
+/// F-2: gr_write, then gr_norm_rs of the next half (its norm weights) over the rows just written - the same bits as
+/// the two calls, without reading R back.
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
                       float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo = nullptr,
                       int64_t ldx = 0, bool f16img = false);

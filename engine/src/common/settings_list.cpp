@@ -443,6 +443,8 @@ constexpr SettingInfo kSettings[] = {
      "Sizes the prompt path's expert scratch per expert group to save VRAM. Off by default."},
     {"pf-hc-region", Switch, Qwen38, OptIn,
      "Lets the hyper-connection read's scratch share the attention/MoE region to save VRAM. Off by default."},
+    {"pf-narrow-residual", Switch, Qwen38, Default,
+     "Keeps a prompt chunk's residual rows in BF16 between the layers. On: Qwen4-35B-A3B on sm_86."},
     {"pf-peer-cpu", Switch, Qwen38, OptIn,
      "Lets the CPU share short prompts with the peer prompt path. Off by default."},
     {"piped-concurrent", Switch, Qwen38, OptIn,
