@@ -2,12 +2,13 @@
  *  Measures Strataq on the three answers of Basalt-Ampere's own benchmark (`basalt-bench -t conv,struct,prose`): the
  *  same prompts to the token, temperatures and lengths, so that its saved results can be compared with Strataq's.
  *
- *      node --experimental-transform-types run.ts --config FILE [--label NAME] [--exe FILE] [--set NAME=VALUE,...]
- *          [--starts 2] [--repeats 2] [--app DIR] [--out DIR] [--port 8098]
+ *      node --experimental-transform-types run.ts --config FILE --out DIR [--label NAME] [--exe FILE]
+ *          [--set NAME=VALUE,...] [--env NAME=VALUE,...] [--tests conv,prose] [--starts 1] [--repeats 2] [--app DIR]
+ *          [--port 8098]
  *
- *  FILE is a Strataq model configuration. --set changes or adds engine arguments (`--ram-mib=30720`). Each start
- *  measures the three answers --repeats times without a warm-up, as basalt-bench does, so the first round is the cold
- *  one. Results are added to `<out>/<label>.json`.
+ *  FILE is a Strataq model configuration. --set changes or adds engine arguments (`--ram-mib=30720`), --env its
+ *  environment. Each start measures the three answers --repeats times without a warm-up, as basalt-bench does, so the
+ *  first round is the cold one. Results are added to `<out>/<label>.json`, and the logs go to `<out>/logs`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -63,8 +64,9 @@ async function measureStart(start: number) {
             for (const test of TESTS.filter(t => !o.tests || o.tests.split(',').includes(t.name)))
                 answers[test.name] = await ask(test.prompt, test.maxTokens, test.temperature);
             rounds.push(answers);
-            console.log(`${o.label} start ${start + 1} round ${round + 1}: ` + Object.entries(answers).map(([name, a]) =>
-                `${name} ${a.answerSpeed.toFixed(1)} (${a.answerTokens})`).join('  '));
+            const speeds = Object.entries(answers).map(([name, a]) =>
+                `${name} ${a.answerSpeed.toFixed(1)} (${a.answerTokens})`);
+            console.log(`${o.label} start ${start + 1} round ${round + 1}: ${speeds.join('  ')}`);
         }
     } finally {
         results.push({ label: o.label, date: new Date().toISOString(), config, rounds });
@@ -74,8 +76,9 @@ async function measureStart(start: number) {
 }
 
 function ask(prompt: string, maxTokens: number, temperature: number) {
-    return measureAnswer(url, prompt, maxTokens, { temperature, top_p: 0.95, top_k: 20, reasoning_effort: 'low', chat_template_kwargs:
-        config.arch === 'nemochonk' ? { reasoning_effort: 'low' } : { enable_thinking: false } });
+    const thinking = config.arch === 'nemochonk' ? { reasoning_effort: 'low' } : { enable_thinking: false };
+    return measureAnswer(url, prompt, maxTokens,
+        { temperature, top_p: 0.95, top_k: 20, reasoning_effort: 'low', chat_template_kwargs: thinking });
 }
 
 function getConfig(): ModelConfig {

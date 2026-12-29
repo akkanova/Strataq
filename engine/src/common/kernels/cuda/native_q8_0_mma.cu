@@ -12,10 +12,10 @@
 // block gives 16 x 8 of them.  Here warp w takes the blocks b with b % 8 == w: for y = 0..3 in turn it adds the terms
 // in the exact layout's order, then adds up the four sums in warp order, and the block replays the butterfly.
 //
-// The masked mma and the replayed butterfly are Basalt-Ampere's (native_mmvq_q80_mma.cuh, MIT).  Changed here: up to four
-// columns share one mma between two or four quarters of each column (the B operand is masked, not A), 16 columns run in
-// one pass, and a block walks many 16-row tiles with its weight copies running ahead across them, so the copies'
-// latency is paid once a launch.
+// The masked mma and the replayed butterfly are Basalt-Ampere's (native_mmvq_q80_mma.cuh, MIT).  Changed here: up to
+// four columns share one mma between two or four quarters of each column (the B operand is masked, not A), 16 columns
+// run in one pass, and a block walks many 16-row tiles with its weight copies running ahead across them, so the
+// copies' latency is paid once a launch.
 #include "native_q8_0_mma.hpp"
 
 #include "strata/base/gpu/emulate.hpp"
