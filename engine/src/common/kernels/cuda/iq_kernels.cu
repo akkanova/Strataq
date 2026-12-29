@@ -1033,11 +1033,16 @@ template<int TY> struct Split;
 // per-entry ones, which call Fmt<TY>::dot per column exactly as before #242 (the launchers test kSplit at compile
 // time, so the multi kernels are never instantiated for a type without a Split).
 template<int TY> inline constexpr bool kSplit = false;
-// The K-quant / Q8_0 / Q5_1 formats (UD-Q4_K_XL) have Split traits (SplitK below), but their decode-once multi kernels
-// run only with STRATA_KQ_SPLIT=1 until the A/B on the measured cards decides (bitwise the old kernels either way).
-template<int TY> inline constexpr bool kq_type = (TY == 12 || TY == 13 || TY == 8);   // not Q5_1: its Split apply is not bitwise the old dot (FMA contraction), see notes-151-amd
-inline bool g_kq_split = strata::settings().is_on("kq-split", false);
-template<int TY> inline bool split_off() { return kq_type<TY> && !g_kq_split; }
+// The K-quant and Q8_0 formats run them only with STRATA_KQ_SPLIT=1 (bitwise the old kernels). On an RTX 3080 with
+// Qwen4-35B-A3B's experts, steps of 8 rows: gate/up Q8_0 80 -> 61 us and Q6_K 70 -> 75, down Q8_0 47 -> 62 and Q6_K
+// 44 -> 66. Q5_1 never does: its Split apply is not bitwise the old dot (FMA contraction).
+template<int TY> inline constexpr bool kq_type = (TY == 12 || TY == 13 || TY == 14 || TY == 8);
+// (read at the first launch: the settings of the command line are not there yet when a global is initialized)
+inline bool is_kq_split_on() {
+    static const bool on = strata::settings().is_on("kq-split", false);
+    return on;
+}
+template<int TY> inline bool split_off() { return kq_type<TY> && !is_kq_split_on(); }
 template<int TY> inline constexpr bool kTqType = (TY == 144 || TY == 145 || TY == 146);
 // the trellis types stage their int8 codebook (4 KB) too, but only where it pays: tq_stage_on() below (compute capability 6.0)
 template<int TY> inline constexpr bool kStageIqGrid = (TY == 16 || TY == 17 || TY == 18 || TY == 21 || TY == 22 || TY == 29 || kTqType<TY>);
@@ -1520,6 +1525,36 @@ template<> struct S27<7> {   // Q5_1
         return sumi * (dm5.x * d8) + sumu * (dm5.y * d8);
     }
 };
+template<> struct S27<14> {   // Q6_K: vec_dot_q6_K_q8_1 with the weights' side loaded apart (from Basalt's Split<14>)
+    struct W { int vl, vh; int sc[QR6_K]; float d; };
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs) {
+        const block_q6_K* b = (const block_q6_K*) vbq + kbx;
+        W r;
+        const int scale_offset = (QI6_K / 4) * (iqs / (QI6_K / 2)) + (iqs % (QI6_K / 2)) / (QI6_K / 8);
+        const int vh_shift = 2 * ((iqs % (QI6_K / 2)) / (QI6_K / 4));
+        r.vl = get_int_b2(b->ql, iqs);
+        r.vh = get_int_b2(b->qh, (QI6_K / 4) * (iqs / (QI6_K / 2)) + iqs % (QI6_K / 4)) >> vh_shift;
+        const int8_t* scales = b->scales + scale_offset;
+#pragma unroll
+        for (int i = 0; i < QR6_K; ++i) r.sc[i] = scales[4 * i];
+        r.d = __half2float(b->d);
+        return r;
+    }
+    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
+        const int bq8_offset = 2 * QR6_K * (iqs / (QI6_K / 2)) + (iqs % (QI6_K / 2)) / (QI6_K / 4);
+        float sumf = 0.0f;
+#pragma unroll
+        for (int i = 0; i < QR6_K; ++i) {
+            const int u = get_int_b4(bq8_1[bq8_offset + 2 * i].qs, iqs % QI8_1);
+            const float d8 = __low2float(bq8_1[bq8_offset + 2 * i].ds);
+            const int vil = (r.vl >> (4 * i)) & 0x0F0F0F0F;
+            const int vih = ((r.vh >> (4 * i)) << 4) & 0x30303030;
+            const int vi = __vsubss4((vil | vih), 0x20202020);
+            sumf += d8 * (ggml_cuda_dp4a(vi, u, 0) * r.sc[i]);
+        }
+        return r.d * sumf;
+    }
+};
 template<> struct S27<8> {   // Q8_0
     struct W { int q[VDR_Q8_0]; float d; };
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs) {
@@ -1541,7 +1576,7 @@ template<> struct S27<8> {   // Q8_0
 // K-quants and Q5_1 / Q8_0 (UD-Q4_K_XL): the S27 load / apply (below the same file used them first for the V2K
 // grouped kernels) as Split traits, so the generic multi-column kernels decode a weight once per call for these
 // formats too.  Bitwise the old per-column Fmt<TY>::dot (the S27 apply is that dot's own expression; iq_multi_parity).
-// STRATA_OLD_IQ_MMVQ=1 keeps the old kernels; STRATA_KQ_SPLIT=0 keeps them for these four formats only.
+// STRATA_OLD_IQ_MMVQ=1 keeps the old kernels; STRATA_KQ_SPLIT=0 keeps them for the kq_type formats only.
 template<int TY> struct SplitK : S27<TY> {
     template<bool STAGE_GRID = false>
     __device__ static typename S27<TY>::W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
@@ -1550,9 +1585,11 @@ template<int TY> struct SplitK : S27<TY> {
 };
 template<> inline constexpr bool kSplit<12> = true;
 template<> inline constexpr bool kSplit<13> = true;
+template<> inline constexpr bool kSplit<14> = true;
 template<> inline constexpr bool kSplit<8> = true;
 template<> struct Split<12> : SplitK<12> {};
 template<> struct Split<13> : SplitK<13> {};
+template<> struct Split<14> : SplitK<14> {};
 template<> struct Split<8> : SplitK<8> {};
 template<> inline constexpr bool kSplit<40> = true;
 template<> struct Split<40> {   // NVFP4: vec_dot_nvfp4_q8_1's two 16-value sub-blocks, weights decoded once per call
