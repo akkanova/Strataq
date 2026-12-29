@@ -623,15 +623,36 @@
         "zh": "后缀草稿"
     },
     "setting.suffix-draft": {
-        "en": "Guess from an earlier repeat of the last N or more tokens of the conversation (0: off).",
-        "de": "Rät anhand einer früheren Wiederholung der letzten N oder mehr Token der Unterhaltung (0: aus).",
-        "es": "Adivina a partir de una repetición anterior de los últimos N tokens o más de la conversación (0: desactivado).",
-        "fr": "Devine à partir d'une répétition antérieure des N derniers tokens ou plus de la conversation (0 : désactivé).",
-        "ja": "会話の最後の N 個以上のトークンが以前にも現れていれば、そこから推測します (0: オフ)。",
-        "ko": "대화의 마지막 N개 이상 토큰이 앞에서 반복된 곳을 보고 추측합니다(0: 끔).",
-        "pt": "Adivinha a partir de uma repetição anterior dos últimos N tokens ou mais da conversa (0: desligado).",
-        "ru": "Угадывает по более раннему повтору последних N или более токенов беседы (0 — выключено).",
-        "zh": "根据对话最后 N 个或更多令牌在前文中的重复来猜测（0：关闭）。"
+        "en": "Guess from an earlier repeat of the last N or more tokens of the conversation, and how a table or list goes on (0: off).",
+        "de": "Rät anhand einer früheren Wiederholung der letzten N oder mehr Token der Unterhaltung und wie eine Tabelle oder Liste weitergeht (0: aus).",
+        "es": "Adivina a partir de una repetición anterior de los últimos N tokens o más de la conversación, y cómo sigue una tabla o lista (0: desactivado).",
+        "fr": "Devine à partir d'une répétition antérieure des N derniers tokens ou plus de la conversation, et la suite d'un tableau ou d'une liste (0 : désactivé).",
+        "ja": "会話の最後の N 個以上のトークンが以前にも現れていれば、そこから推測します。表やリストの続きも推測します (0: オフ)。",
+        "ko": "대화의 마지막 N개 이상 토큰이 앞에서 반복된 곳을 보고 추측하고, 표나 목록이 어떻게 이어질지도 추측합니다(0: 끔).",
+        "pt": "Adivinha a partir de uma repetição anterior dos últimos N tokens ou mais da conversa, e como uma tabela ou lista continua (0: desligado).",
+        "ru": "Угадывает по более раннему повтору последних N или более токенов беседы, а также продолжение таблицы или списка (0 — выключено).",
+        "zh": "根据对话最后 N 个或更多令牌在前文中的重复来猜测，并猜测表格或列表如何继续（0：关闭）。"
+    },
+    "Max rows for suffix drafting": {
+        "de": "Max. Zeilen für Suffix-Entwürfe",
+        "es": "Máx. de filas para el borrador por sufijos",
+        "fr": "Max. de lignes pour le brouillon par suffixes",
+        "ja": "サフィックスによる下書きの最大行数",
+        "ko": "접미사 초안의 최대 행 수",
+        "pt": "Máx. de linhas para o rascunho por sufixos",
+        "ru": "Макс. строк для черновика по суффиксам",
+        "zh": "后缀草稿的最多行数"
+    },
+    "setting.lookup-rows": {
+        "en": "The most rows a step may use to check suffix drafting's guesses while one conversation answers alone. The engine uses as many as pay off.",
+        "de": "Höchstzahl der Zeilen, mit denen ein Schritt die Vermutungen der Suffix-Entwürfe prüfen darf, während nur eine Unterhaltung antwortet. Die Engine nutzt so viele, wie sich lohnen.",
+        "es": "Máximo de filas que un paso puede usar para comprobar las conjeturas del borrador por sufijos mientras responde una sola conversación. El motor usa las que compensan.",
+        "fr": "Nombre maximal de lignes qu'une étape peut utiliser pour vérifier les suppositions du brouillon par suffixes quand une seule conversation répond. Le moteur en utilise autant qu'il est rentable.",
+        "ja": "1 つの会話だけが回答しているとき、サフィックスによる下書きの推測を確かめるために 1 ステップで使える行の最大数。エンジンは得になる分だけ使います。",
+        "ko": "한 대화만 답하고 있을 때, 접미사 초안의 추측을 확인하는 데 한 단계가 쓸 수 있는 최대 행 수. 엔진은 이득이 되는 만큼만 씁니다.",
+        "pt": "Máximo de linhas que um passo pode usar para verificar os palpites do rascunho por sufixos enquanto só uma conversa responde. O motor usa quantas compensarem.",
+        "ru": "Наибольшее число строк, которыми шаг может проверять догадки черновика по суффиксам, пока отвечает одна беседа. Движок использует столько, сколько окупается.",
+        "zh": "只有一个对话在回答时，一个步骤最多可用多少行来检查后缀草稿的猜测。引擎只使用划算的行数。"
     },
     "Lookup chain": {
         "de": "Nachschlagekette",

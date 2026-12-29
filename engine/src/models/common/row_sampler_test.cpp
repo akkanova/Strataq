@@ -1,5 +1,6 @@
 // src/models/common/row_sampler_test.cpp - checks that RowSampler draws the same distribution whether or not a drafter
-// guesses: the tokens at a row follow the scores there, whatever distribution the guess was drawn from.
+// guesses: the tokens at a row follow the scores there, whatever distribution the guess was drawn from, and also when
+// it is a lookup's, which nobody drew.
 #include "strata/models/common/row_sampler.hpp"
 
 #include "../../../tests/gpu_test.hpp"
@@ -32,7 +33,8 @@ struct Outcome {
     double kept = 0;                                            ///< the share of guesses that the row repeated
 };
 
-/// Draws the token after a row many times, each time at another position and with a guess from `guesses` to judge.
+/// Draws the token after a row many times, each time at another position and with a guess from `guesses` to judge, or
+/// without any the first likely token, as a lookup's guess.
 Outcome draw_often(const std::vector<double>& chances, const std::vector<double>& guesses, kernels::DraftRule rule) {
     models::RowSampler sampler(kVocab, 8);
     serve::Sampling sampling;
@@ -45,7 +47,7 @@ Outcome draw_often(const std::vector<double>& chances, const std::vector<double>
     sampler.set_draft_rule(rule);
     std::vector<float> rows = get_scores(chances);
     rows.insert(rows.end(), rows.begin(), rows.begin() + kVocab);   // (the row after the guess)
-    const std::vector<float> drafter = get_scores(guesses);
+    const std::vector<float> drafter = get_scores(guesses.empty() ? chances : guesses);
     Uploads gpu;
     const float* const scores = gpu.add(rows);
     float* const drafter_scores = gpu.add(drafter);
@@ -62,9 +64,11 @@ Outcome draw_often(const std::vector<double>& chances, const std::vector<double>
         check_gpu(cudaMemcpy(ints, &pos, sizeof pos, cudaMemcpyHostToDevice), "upload");
         kernels::spec_draft_sample(drafter_scores, kVocab, nullptr, nullptr, kVocab, params, ints + 1, 0, 0, ints,
                                    scratch, ints + 2, chance, ints + 8, false, 1, nullptr);
-        int32_t guess = 0;
-        check_gpu(cudaMemcpy(&guess, ints + 2, sizeof guess, cudaMemcpyDeviceToHost), "download");
-        sampler.set_draft_lists(3, pos, {guess}, ints + 8);
+        int32_t guess = kFirst;
+        if (!guesses.empty()) {
+            check_gpu(cudaMemcpy(&guess, ints + 2, sizeof guess, cudaMemcpyDeviceToHost), "download");
+            sampler.set_draft_lists(3, pos, {guess}, ints + 8);
+        }
         std::vector<int32_t> picks;
         if (!sampler.pick({{3, 7, pos, -1}, {3, guess, pos + 1, 0}}, scores, picks, nullptr, err)) {
             check(false, err);
@@ -103,5 +107,11 @@ int main() {
     check(get_worst_deviation(judged, chances) < 4, "speculative: the tokens follow the scores, not the drafter's");
     check(std::abs(plain.kept - both) < error, "exact keeps the guesses that the row draws too");
     check(std::abs(judged.kept - overlap) < error, "speculative keeps as many guesses as the distributions overlap");
+    for (const auto kind : {kernels::DraftRule::Exact, kernels::DraftRule::Speculative}) {
+        const Outcome looked_up = draw_often(chances, {}, {kind});
+        std::printf("  kept %.3f of a lookup's guesses (%.3f expected)\n", looked_up.kept, chances[0]);
+        check(get_worst_deviation(looked_up, chances) < 4, "a lookup's guess: the tokens follow the scores");
+        check(std::abs(looked_up.kept - chances[0]) < error, "and it is kept as often as the row would draw it");
+    }
     return report("row_sampler_test");
 }

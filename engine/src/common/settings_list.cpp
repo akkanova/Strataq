@@ -239,6 +239,9 @@ constexpr SettingInfo kSettings[] = {
     {"lookup-chain", Int, Shared, Default,
      "Sets how many tokens a lookup in the conversation may draft (0 to 7). Default 0, off.", true},
     {"lookup-chain-min", Int, Shared, Default, "Sets the shortest match a lookup drafts from. Default 3."},
+    {"lookup-rows", Int, Shared, Default,
+     "Sets the most rows of a step (1 to 16) that check what a lookup found, for a conversation that decodes alone. "
+     "Default 16.", true},
     {"max-context-live", Int, Shared, Default,
      "Sets the most tokens one conversation may hold; can change up to the loaded capacity (max-context). Default: "
      "the loaded capacity; a larger value acts as it.", true},
@@ -266,7 +269,8 @@ constexpr SettingInfo kSettings[] = {
     {"step-profile", Text, Shared, Debug,
      "Prints how long each decode step's host work took, by part: on or off. Default off.", true},
     {"suffix-draft", Int, Shared, Default,
-     "Sets the least repeated context a prompt lookup drafts from. Default 0, off.", true},
+     "Sets the least repeated context a prompt lookup drafts from; above 0 it also continues tables and lists. "
+     "Default: 3 beside a drafter in strata-qwen4 and strata-nemochonk, else 0, off.", true},
     {"tokens-max", Int, Shared, Default,
      "Sets the conversation tokens all GPUs hold together. Default: --max-context.", true},
     {"tokens-min", Int, Shared, Default,
@@ -613,6 +617,7 @@ constexpr SettingDefault kDefaults[] = {
     {"gpu-mib", Shared, "the GPU's free memory"},
     {"lookahead", Shared, "from the drafter"},
     {"lookup-chain", Shared, "0"},
+    {"lookup-rows", Shared, "16"},
     {"max-context-live", Shared, "max-context"},
     {"ram-mib", Shared, "the free RAM"},
     {"route-prior-pct", Shared, "0"},
@@ -620,7 +625,7 @@ constexpr SettingDefault kDefaults[] = {
     {"save-on-shutdown", Shared, "off"},
     {"ssd-pause-mib", Shared, "8192"},
     {"step-profile", Shared, "off"},
-    {"suffix-draft", Shared, "0"},
+    {"suffix-draft", Shared, "3 beside a drafter"},
     {"tokens-max", Shared, "max-context"},
     {"tokens-min", Shared, "8192"},
     {"vram-conversations", Shared, "per card"},

@@ -433,20 +433,18 @@ bool PagedEngine::serve_request(Command& command, bool admit) {
         h.dec.next = (int32_t) ids[(size_t) (n - 1)];
         h.dec.pos = n - 1;
         h.dec.max_new = std::min<int64_t>(max_new, settings_.conversation_context - n);
-        // Mixed sampled windows need per-row proposal distributions before lookup can be enabled.
-        const bool lookup = smp.temperature <= 0.0f;
+        const bool greedy = smp.temperature <= 0.0f;
+        const int suffix_draft = greedy || facts_.plans_drafts ? (int) settings_.suffix_draft : 0;
+        // (a chain follows guesses that a sampled request's drafter drew, which each model judges by their own lists)
+        const int lookup_chain = greedy ? (int) settings_.lookup_chain : 0;
         // Auto may load the model drafter during this request; its proposal callback checks whether it is loaded.
         h.dec.draft_enabled = h.dec.draft_enabled && settings_.step.lookahead > 0 && (is_model_drafting() ||
             (settings_.drafter_auto && facts_.has_drafter) ||
-            (lookup && (settings_.suffix_draft > 0 || settings_.lookup_chain > 0)));
+            suffix_draft > 0 || lookup_chain > 0);
         if (h.dec.draft_enabled) {
-            // One conversation's window stays within kVerifyNarrowT rows, what the MTP drafter and its saved rows
-            // hold; only a step of several conversations uses the rest of max_rows.
-            const int window_rows = std::min(facts_.max_rows, strata::kernels::kVerifyNarrowT);
-            h.dec.planner = std::make_unique<strata::spec::WindowPlanner>(
-                window_rows, settings_.step.model_lookahead < 0 ? window_rows :
-                    settings_.step.model_lookahead + 1, lookup ? (int) settings_.suffix_draft : 0,
-                lookup ? (int) settings_.lookup_chain : 0, (int) settings_.lookup_chain_min, facts_.context);
+            h.dec.planner = std::make_unique<strata::spec::WindowPlanner>(strata::spec::WindowPlanner::Options{
+                suffix_draft, lookup_chain, (int) settings_.lookup_chain_min, facts_.context,
+                strata::settings().is_on("spec-cost", facts_.plans_drafts), &facts_.numbers});
             if (h.policy)
                 h.dec.planner->policy = *h.policy;
             h.dec.planner->start(ids);
@@ -1043,6 +1041,14 @@ std::optional<strata::spec::DraftPolicy> PagedEngine::find_draft_policy(const st
         candidates.push_back({p.head.live, p.policy, p.head.images, p.used});
     std::optional<strata::spec::DraftPolicy> policy;
     std::pair<size_t, uint64_t> best{};
+    uint64_t latest = 0;
+    for (const Candidate& c : candidates)   // unless one below has read this text: what steps cost is the same
+        if (c.policy && c.used >= latest) {
+            policy = c.policy;
+            latest = c.used;
+        }
+    if (policy)
+        policy->change_text();
     for (const Candidate& c : candidates) {
         const size_t n = std::min(c.live.size(), ids.size());
         if (c.policy && n > 0 && std::pair{n, c.used} > best &&

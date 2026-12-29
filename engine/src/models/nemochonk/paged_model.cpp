@@ -17,6 +17,7 @@
 #include "strata/models/common/adapt_decay.hpp"
 #include "strata/models/common/one_gpu_model.hpp"
 #include "strata/models/common/prompt_images.hpp"
+#include "strata/models/common/read_number_tokens.hpp"
 #include "strata/models/nemochonk/conversation_state.hpp"
 #include "strata/models/nemochonk/model.hpp"
 
@@ -322,6 +323,8 @@ public:
         facts.swaps_across_layers = o.swaps_across_layers && models.size() == 1 && !sizes.empty() &&
                                     std::count(sizes.begin(), sizes.end(), sizes[0]) == (ptrdiff_t) sizes.size();
         facts.adapts_while_guessing = facts.swaps_across_layers;
+        facts.plans_drafts = true;
+        facts.numbers = models::read_number_tokens(get_weights().get_file_paths()[0]);
         facts.drafter_start = "--mtp FILE.gguf";
         facts.drafter_label = "MTP";
         if (const DrafterWeights* const d = get_weights().drafter()) {
@@ -1002,8 +1005,7 @@ int run_paged_engine(int argc, char** argv) {
     settings.drafter_auto = settings.drafter_auto && has_drafter;
     if (settings.step.concurrent < 0)
         settings.step.concurrent = serve::get_default_concurrent(o.batch, settings.step.rows);
-    if (settings.step.lookahead < 0)
-        settings.step.lookahead = has_drafter || settings.suffix_draft > 0 || settings.lookup_chain > 0 ? 3 : 0;
+    serve::set_planned_draft_defaults(settings, has_drafter);
     if (const std::string why = serve::get_step_settings_problem(settings.step, kWindowTokens); !why.empty())
         return fail(why, 2);
     std::string err;

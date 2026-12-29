@@ -86,6 +86,7 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
                          {"rows", settings_.step.rows},
                          {"rows_capacity", facts_.max_rows},
                          {"lookahead", settings_.step.lookahead},
+                         {"lookup-rows", settings_.step.lookup_rows},
                          {"tokens-min", settings_.tokens_min},
                          {"tokens-max", settings_.tokens_max},
                          {"ssd-pause-mib", settings_.ssd_pause_mib},
@@ -907,6 +908,7 @@ uint64_t PagedEngine::get_weight_bytes(uint64_t& experts) const {
 
 void PagedEngine::apply_settings() {
     step_.settings = settings_.step;
+    step_.settings.lookup_rows = std::min(settings_.step.lookup_rows, facts_.max_rows);
     const int stages = model_.get_pipeline_stages();
     const int concurrent = settings_.step.concurrent;
     int groups = settings_.batch_groups == 0 ? std::min(stages, concurrent) : (int) settings_.batch_groups;

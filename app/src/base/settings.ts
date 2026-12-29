@@ -286,9 +286,15 @@ export const SETTINGS: readonly SettingInfo[] = [
     },
     {
         flag: '--suffix-draft', live: true, label: t('Suffix drafting'), kind: 'int', min: 0,
-        families: ['qwen'],
-        help: t('Guess from an earlier repeat of the last N or more tokens of the conversation (0: off).',
-            'setting.suffix-draft'),
+        families: ['qwen', 'nemochonk'],
+        help: t('Guess from an earlier repeat of the last N or more tokens of the conversation, and how a table or list '
+            + 'goes on (0: off).', 'setting.suffix-draft'),
+    },
+    {
+        flag: '--lookup-rows', live: true, label: t('Max rows for suffix drafting'), kind: 'int', min: 1, max: 16,
+        families: ['qwen', 'nemochonk'],
+        help: t('The most rows a step may use to check suffix drafting\'s guesses while one conversation answers alone. '
+            + 'The engine uses as many as pay off.', 'setting.lookup-rows'),
     },
     {
         flag: '--lookup-chain', live: true, label: t('Lookup chain'), kind: 'int', min: 0,

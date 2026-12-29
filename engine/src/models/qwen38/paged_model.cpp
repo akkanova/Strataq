@@ -15,6 +15,7 @@
 #include "strata/base/gpu/traffic.hpp"
 #include "strata/models/common/card_stage.hpp"
 #include "strata/models/common/prompt_images.hpp"
+#include "strata/models/common/read_number_tokens.hpp"
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/experts/expert_files.hpp"
 #include "strata/common/experts/expert_pages.hpp"
@@ -504,11 +505,12 @@ int run_paged_engine(int argc, char** argv) {
     const int slots = strata::kernels::kVerifyMaxT;
     if (settings.step.concurrent < 0)
         settings.step.concurrent = strata::serve::get_default_concurrent(o.batch, settings.step.rows);
-    const auto window_rows = strata::spec::get_window_rows(
-        o.spec >= 2 ? o.spec : 4, o.mtp_max_t, (int) settings.suffix_draft, settings.lookup_chain);
-    if (settings.step.lookahead < 0)
-        settings.step.lookahead = o.mtp.empty() && settings.suffix_draft == 0 && settings.lookup_chain == 0 ?
-                                      0 : std::max(window_rows.total - 1, 0);
+    // (what a lookup finds has rows of its own, --lookup-rows)
+    const auto window_rows = strata::spec::get_window_rows(o.spec >= 2 ? o.spec : strata::kernels::kVerifyNarrowT,
+                                                           o.mtp_max_t, 0, settings.lookup_chain);
+    if (settings.step.lookahead < 0 && o.spec >= 2 && !o.mtp.empty())
+        settings.step.lookahead = window_rows.total - 1;
+    strata::serve::set_planned_draft_defaults(settings, !o.mtp.empty());
     if (settings.step.model_lookahead < 0 && window_rows.model > 0)
         settings.step.model_lookahead = window_rows.model - 1;
     if (const std::string why = strata::serve::get_step_settings_problem(settings.step, strata::kernels::kVerifyMaxT);
@@ -530,6 +532,7 @@ int run_paged_engine(int argc, char** argv) {
     if (!drafting)
         o.mtp.clear();
     o.spec = strata::kernels::kVerifyMaxT;   // the verify windows' room: --rows may change up to it
+    o.suffix_draft = 0;   // (else Model takes it for the drafter's rows and adds a lookup's, 8 at most)
     o.kv_resident = 0;
     if (settings.gpu_experts_only)   // (the GPU reads every missing expert in place: no staging room limits them)
         o.pcie_mode = "direct";
@@ -685,6 +688,9 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
         facts.checkpoints = {o.turn_token, o.tail_role_token, o.prompt_cache_root, o.prompt_cache_every};
     facts.keeps_read_start = cards_.size() == 1 && o.prompt_cache > 0;
     facts.drafter_label = "MTP";
+    facts.plans_drafts = true;
+    if (!o.native_shards.empty())
+        facts.numbers = strata::models::read_number_tokens(o.native_shards.front());
     facts.kv_quantization = core::qsa_kv_q4() ? "Q4_0" : core::qsa_kv_int8() ? "INT8" : "FP16";
     facts.draft_limits.confidence = (float) o.spec_min_p;
     facts.drafter_start = "--mtp and a --lookahead above 0";

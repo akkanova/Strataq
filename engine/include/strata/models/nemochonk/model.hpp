@@ -8,6 +8,7 @@
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/prefill/staged_relu_experts.hpp"
 #include "strata/common/kernels/sampler.hpp"
+#include "strata/common/kernels/window_limits.hpp"
 #include "strata/models/nemochonk/cpu_experts.hpp"
 #include "strata/models/nemochonk/kernels/attention.hpp"
 #include "strata/models/nemochonk/kernels/feed_forward.hpp"
@@ -25,7 +26,7 @@
 namespace strata::nemochonk {
 
 /// The most tokens of a step's windows together, whose last ones may be taken back (Window::keep).
-inline constexpr int kWindowTokens = 8;
+inline constexpr int kWindowTokens = kernels::kWindowMaxT;
 
 /// Where one conversation's state is on the GPU, by layer (null for another card's).
 struct ConversationState {

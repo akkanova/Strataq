@@ -108,6 +108,11 @@ struct PagedModelFacts {
     /// forget_drafts, propose or switch_drafter
     strata::spec::DraftLimits draft_limits; ///< Defaults for the shared confidence and scheduling rules.
     bool has_drafter = false;
+    /// The planner sizes the drafter's guesses by measured costs (spec-cost's default), and sampled requests may check
+    /// what a lookup found too: a row whose guess the drafter did not draw is judged as a fixed one.
+    bool plans_drafts = false;
+    /// The numbers among the vocabulary's tokens, with which lookups continue series (spec::propose_series).
+    strata::spec::NumberTokens numbers;
     /// what the start needs for a drafter, for the refusal of `drafter on` without one ("--mtp and ...")
     std::string drafter_start;
     /// Names the loaded prediction model for the Memory settings UI.

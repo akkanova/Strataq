@@ -176,6 +176,21 @@ int main(int argc, char** argv) {
         const int n = 1 + step % 4, kept = 1 + step % 2 * (n - 1) / 2;
         check(have_same_bits(n, kept), "a step of " + std::to_string(n) + " tokens, " + std::to_string(kept) + " kept");
     }
+    for (const int kept : {kWindowTokens, 5}) {   // a window as wide as a lookup's, and its kept tokens a few at a time
+        const std::vector<int32_t> tokens = make_tokens(kWindowTokens);
+        std::vector<float> want, got = split.run(tokens, at, kept, kWindowTokens);
+        got.resize(got.size() / (size_t) kWindowTokens * (size_t) kept);
+        for (int first = 0, n = 0; first < kept; first += n) {
+            n = std::min(3, kept - first);
+            const std::vector<float> scores =
+                whole.run({tokens.begin() + first, tokens.begin() + first + n}, at + first, n, n);
+            want.insert(want.end(), scores.begin(), scores.end());
+        }
+        at += kept;
+        check(same_bits(got, want), std::to_string(kWindowTokens) + " rows, " + std::to_string(kept) +
+                                        " kept: the scores of narrow windows");
+        check(have_same_bits(1, 1), "and their state");
+    }
     for (int n : {piece, 3}) {   // read as a prompt's piece, and as a step
         const std::vector<int32_t> tokens = make_tokens(n);
         const std::vector<float> rows = split.get_embeddings(tokens);
