@@ -639,6 +639,10 @@ bool PagedEngine::move_down() {
 }
 
 bool PagedEngine::move_to_ssd(std::vector<Paused>::iterator p) {
+    if (p->bytes > (uint64_t) settings_.ssd_pause_mib << 20) {   // (writing it first would take a second a GB)
+        forget_paused(p);
+        return false;
+    }
     std::string err;
     const std::string file = get_pause_file(p->serial);
     p->head.cut = get_saved_cut();
@@ -673,12 +677,15 @@ void PagedEngine::trim_ssd() {
         unusable_.erase(unusable_.begin());
     }
     while (get_paused_bytes(false) > budget) {
-        const auto p = find_lowest(false);
-        say("a paused conversation of %zu tokens is forgotten (--ssd-pause-mib %lld)\n", p->head.live.size(),
-            (long long) settings_.ssd_pause_mib);
-        drop_pages(*p);
-        paused_.erase(p);
+        forget_paused(find_lowest(false));
     }
+}
+
+void PagedEngine::forget_paused(std::vector<Paused>::iterator p) {
+    say("a paused conversation of %zu tokens is forgotten (--ssd-pause-mib %lld)\n", p->head.live.size(),
+        (long long) settings_.ssd_pause_mib);
+    drop_pages(*p);
+    paused_.erase(p);
 }
 
 void PagedEngine::drop_pages(const Paused& p) {
