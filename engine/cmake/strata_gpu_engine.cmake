@@ -42,6 +42,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/common/kernels/cuda/bf16_gemv.cu
                           src/common/kernels/cuda/native_mmvq.cu
                           src/common/kernels/cuda/native_q8_0_mma.cu
+                          src/common/kernels/cuda/q8_0_screen.cu
                           src/common/kernels/cuda/native_bf16.cu
                           src/models/qwen38/kernels/cuda/native_gr_norm.cu
                           src/models/common/kernels/cuda/native_moe.cu
@@ -179,7 +180,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # Match the pinned llama.cpp CUDA arithmetic contract for this adapter only.
   if(STRATA_ENABLE_CUDA)
     set_source_files_properties(src/common/kernels/cuda/native_mmvq.cu src/common/kernels/cuda/native_bf16.cu
-      src/common/kernels/cuda/native_q8_0_mma.cu
+      src/common/kernels/cuda/native_q8_0_mma.cu src/common/kernels/cuda/q8_0_screen.cu
       src/models/qwen38/kernels/cuda/native_gr_norm.cu
       src/models/common/kernels/cuda/native_moe.cu
       src/models/qwen38/kernels/cuda/native_gdn.cu
@@ -874,6 +875,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(mmvq_multi_parity PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(mmvq_multi_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
     add_test(NAME mmvq_multi_parity COMMAND mmvq_multi_parity)
+    # a drafter's output layer scored from its 2-bit copy
+    add_executable(q8_0_screen_parity src/common/kernels/q8_0_screen_parity.cpp)
+    target_include_directories(q8_0_screen_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(q8_0_screen_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+    add_test(NAME q8_0_screen_parity COMMAND q8_0_screen_parity)
+    set_tests_properties(q8_0_screen_parity PROPERTIES SKIP_RETURN_CODE 77)
     # every Q8_0 shape and width on the tensor-core kernel, not only those where it is faster
     add_test(NAME mmvq_multi_parity_q8_mma COMMAND mmvq_multi_parity)
     set_tests_properties(mmvq_multi_parity_q8_mma PROPERTIES ENVIRONMENT "STRATA_Q8_MMA=1")

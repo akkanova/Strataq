@@ -303,6 +303,9 @@ constexpr SettingInfo kSettings[] = {
      "Lets each batch window commit its own rows; on by default with 2+ batch slots. 0 turns it off."},
     {"commit-batch", Switch, Qwen38, Default,
      "On by default; 0 turns off the batched per-layer commit of verified tokens."},
+    {"draft-screen", Switch, Qwen38, Default,
+     "Scores a drafter's Q8_0 output layer from a 2-bit copy of it and computes only the best rows exactly. On by "
+     "default on NVIDIA cards; 0 reads every weight."},
     {"early-launch", Switch, Qwen38, Default,
      "Queues each decode step on the GPU while the step before it runs (one GPU, all experts on it). On by default; "
      "0 turns it off. Turning it on while the engine runs works only if it was on at the start.", true},
