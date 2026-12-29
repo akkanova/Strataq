@@ -56,6 +56,7 @@
 #include "strata/models/qwen38/kernels/qsa_two_pass_status.hpp"
 #include "strata/common/kernels/prefill/gemm.hpp"
 #include "strata/common/kernels/prefill/moe_fused.hpp"
+#include "strata/common/kernels/prefill/moe_f16_tiles.hpp"
 #include "strata/common/kernels/prefill/moe_fused_iq.hpp"
 #include "strata/common/kernels/prefill/moe_mmq.hpp"
 #include "strata/models/qwen38/prefill/routed_stream.hpp"
@@ -242,7 +243,7 @@ inline bool fused_ring() {
     if (core::peer_portable()) return false;   // multi-GPU: --peer-device keeps the MMQ path and its buffer sizes
     const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
     if (!lay.native) return false;
-    // EVERY layer: fused_layout() shrinks the MoE buffers to the fused path's needs, so a layer the native kernels do
+    // EVERY layer: get_moe_layout() shrinks the MoE buffers to the fused path's needs, so a layer the native kernels do
     // not cover (Unsloth UD-IQ4_XS's Q8_0 down projections) would run MMQ in them at the full chunk and overflow them
     // (garbage, an illegal memory access or a hung prompt on gfx1151).  A pack with such a layer keeps MMQ's buffers;
     // its covered layers still take the fused kernels.
@@ -524,6 +525,41 @@ inline const MmqPlan& mmq_plan() {
 }
 // the FP16 buffers (Xs, Hh): only for the FP16 fallback path
 inline bool fp16_bufs(const MmqPlan& mp) { return mp.fallback; }
+// S23 (opt-in STRATA_HC_UPMIX=1): the hyper-connection read's up projection and gr_mix_r as one kernel (gr_upmix: gfx11,
+// and CUDA sm_80+ on chunks of 33+ tokens - there, with CUDA 13.3 on an RTX 5090, cuBLAS's up GEMM sums K in the fused
+// kernel's order and the read is the default pair's bits: gr_upmix_parity, STRATA_HC_UPMIX_CHECK);
+// STRATA_HC_UPMIX_CHECK=N also runs the default pair on the first N reads and reports the difference of `mixed`
+inline int64_t pf_switch_min_t() {   // S23: STRATA_PF_SWITCH_MIN_T=N - the rounding-level prompt switches only on chunks of
+    // N or more tokens (shorter prompts keep the default numerics, and their outputs; the switches pay on long ones)
+    static const int64_t v = (int64_t) strata::settings().i64_or("pf-switch-min-t", 0);
+    return v;
+}
+// STRATA_PF_TILES: a long chunk's Q6_K and Q8_0 experts in FP16 tiles instead of MMQ
+inline bool pf_tiles() {
+    static const int asked = strata::settings().tri("pf-tiles");
+    return runs_here_as_measured(asked);
+}
+inline fused::NativeGeom get_native_geometry(const strata::kernels::cpu::NativeFmt& f) {
+    return {f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off, f.n_embd, f.n_ff};
+}
+// STRATA_PF_NARROW_RESIDUAL: the residual's rows as BF16 (prefill/kernels.hpp), rounded after every half's write
+inline bool narrow_residual() {
+    static const int asked = strata::settings().tri("pf-narrow-residual");
+    return runs_here_as_measured(asked);
+}
+inline bool hc_upmix() {
+    static const bool v = strata::settings().is_on("hc-upmix", false);
+    return v;
+}
+// CUDA: the fused read only on chunks of 33+ tokens - below that cuBLAS's up GEMM takes another kernel, rounding-level
+// apart, so short chunks keep the default pair
+inline int64_t hc_upmix_min_t() {
+#if defined(__HIPCC__)
+    return 0;
+#else
+    return 33;
+#endif
+}
 // STRATA_PF_GROUP_SCRATCH (on for Qwen4-35B-A3B on CUDA, where it was measured; else opt-in): on a layout whose every layer takes MMQ (no fused experts, no FP16 fallback or pf_wmma), the
 // gate/up output, its SwiGLU and its q8_1 copy (GU, H, Hq) hold one expert group's rows instead of the whole chunk's:
 // a group's products read them and are done with them before the next group starts, so the products and the bits are
@@ -615,6 +651,10 @@ inline const char* const kPfNames[kPfCount] = {"embed+steps", "hc read", "gdn", 
                                         "qsa attn", "router+shared", "host grouping", "gather", "wait copy", "dequant",
                                         "gemm gate/up", "gemm down", "combine", "ple", "kv stage", "gdn conv+gates",
                                         "gdn recurrence", "gdn out proj", "hc write", "hc read: down+silu", "hc read: up", "hc read: inject", "hc read: mix", "qsa: indexer gemms", "qsa: norm/rope/kv append/q prep"};
+// The MoE buffers that MMQ, the fused kernels and the tiles share, in elements: GU, H and Dm in floats, Xq and Hq in bytes.
+struct MoeBufs { size_t gu, h, xq, hq, dm; };
+// Whose needs they have for a chunk's full size: the fused kernels and the tiles need less than MMQ.
+enum class MoeLayout { Mmq, Fused, Tiles };
 struct PfTimer {
     bool on = strata::settings().is_on("prefill-timing", false);
     std::vector<cudaEvent_t> ev;
@@ -684,6 +724,7 @@ struct Prefill::Impl {
     // chunk buffers
     float *emb = nullptr, *R = nullptr, *xn = nullptr, *lo = nullptr, *gated = nullptr, *inj = nullptr;
     float* grs = nullptr;                    // F-1: the hyper-connection read's row scales (T x 4)
+
     uint16_t* narrow = nullptr;              // room for the residual's rows in BF16, or null (kernels.hpp, "narrow residual")
     uint16_t *xn16 = nullptr, *lo16 = nullptr;
     float* mixed = nullptr;
@@ -808,9 +849,10 @@ struct Prefill::Impl {
     // staging buffers this layout holds), and the lender's slots on top of them.  `ring` is `room_at` + `room` while
     // a roomed prompt runs and `rule` alone otherwise (set_ring_room_active).
     int ring_rule = 0, ring_room = 0, ring_room_at = 0;
-    // this layout's GU, H and Xq are the fused path's (moe_bufs' `fused`), so a layer that runs MMQ or the FP16 path may
-    // only write stream_all_min() - 1 of its rows into them; fused_layout() keeps the two in step (#583, #954)
-    bool fused_bufs = false;
+    // unless Mmq, a layer that runs MMQ or the FP16 path may write only stream_all_min() - 1 tokens' rows into this layout's
+    // MoE buffers; get_moe_layout() keeps the two in step (#583, #954)
+    MoeLayout moe_layout = MoeLayout::Mmq;
+    size_t gated_room = 0;   // floats of `gated`
     std::unique_ptr<Stager> stager;          // the unpinned experts' host copies (step 4)
     std::unique_ptr<PrefillWarmer> warmer;   // STRATA_PREFILL_WARM=1: the per-layer walk's page warming
     std::vector<std::vector<int64_t>> warm_prev;   // per layer: the file-tier experts of the previous chunk

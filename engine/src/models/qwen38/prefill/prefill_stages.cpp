@@ -277,6 +277,10 @@ bool Prefill::Impl::run_hc_read(const core::LayerView& v, int64_t layer, int hal
         err = "prefill: " + v.name(su.c_str()) + " has no kernel for BF16 residual rows (STRATA_PF_NARROW_RESIDUAL=0)";
         return false;
     }
+    if (!upmixed && (size_t) (T * D) > m.gated_room) {
+        err = "prefill: no room for " + v.name(su.c_str()) + "'s output, which gr_upmix keeps in registers (STRATA_PF_TILES=0)";
+        return false;
+    }
     if (!upmixed && !bf16_proj(m.gemm, wu, m.lo16, m.gated, T, su, err, 0, m.lo16_lo, 0, cs))
         return false;
     if (opts.detail_marks)
@@ -332,7 +336,7 @@ bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_
     const size_t state_bytes = (size_t) (conv_at + (uint64_t) C * (g.ssm_d_conv - 1)) * sizeof(float);
     const bool advanced = advance_with_copies(T, copies, {{state, state_bytes}}, [&](int64_t t0, int64_t n) {
         const float *qkv = m.qkv + t0 * C, *gate = m.gate + t0 * HV, *beta = m.beta + t0 * HV, *out_z = m.z + t0 * ZV;
-        float *h = m.hbuf + t0 * C, *y = m.y + t0 * ZV;
+        float *h = m.hbuf, *y = m.y + t0 * ZV;   // (h is done with before the next part)
         uint16_t* y_h = m.y_h + t0 * ld_out;
         pt.mark(kPfGdnConv, cs);
         const bool fused_gdn = gdn_conv_recurrence_fused(conv, qkv, (const float*) wc->data, h, state, gate, beta,

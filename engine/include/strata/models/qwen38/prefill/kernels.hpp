@@ -87,6 +87,8 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
 ///   HIP: gfx12 with STRATA_GDN_CHUNKED=1 (STRATA_GDN_FUSE=0 off), but for short prompts and unaligned strides.
 ///   CUDA (gdn_prompt.cu): compute capability 8.6 with 32 value heads (Qwen4-35B-A3B) from 128 tokens on; any 8.0 and
 ///   later with STRATA_GDN_FUSED=1; never with 0.
+///   `hbuf` needs get_gdn_scratch_floats(T) floats, for this call or the two it replaces.
+size_t get_gdn_scratch_floats(int64_t T);
 bool gdn_conv_recurrence_fused(float* history, const float* qkv, const float* conv_w, float* hbuf, float* state, const float* gate,
                                const float* beta, const float* z, const float* gamma, float eps, float l2eps,
                                core::GdnOutGate out_gate, float* y, uint16_t* y16, int64_t T, void* stream,

@@ -2106,6 +2106,9 @@ void gdn_recurrence(float* state, const float* h, const float* gate, const float
     gdn_recurrence_impl(head ? 1 : 0, state, h, gate, beta, z, gamma, eps, out_gate, y, y16, T, stream, ld16);
 }
 #if defined(__HIPCC__)   // (CUDA's: gdn_prompt.cu)
+size_t get_gdn_scratch_floats(int64_t T) {
+    return core::with_kernel_shape([&]<class Shape>() { return (size_t) (T * Shape::g.ssm_conv_channels); });
+}
 bool gdn_conv_recurrence_fused(float* history, const float* qkv, const float* conv_w, float* hbuf, float* state, const float* gate,
                                const float* beta, const float* z, const float* gamma, float eps, float l2eps,
                                core::GdnOutGate out_gate, float* y, uint16_t* y16, int64_t T, void* stream,

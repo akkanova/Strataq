@@ -445,6 +445,8 @@ constexpr SettingInfo kSettings[] = {
      "Lets the hyper-connection read's scratch share the attention/MoE region to save VRAM. Off by default."},
     {"pf-narrow-residual", Switch, Qwen38, Default,
      "Keeps a prompt chunk's residual rows in BF16 between the layers. On: Qwen4-35B-A3B on sm_86."},
+    {"pf-tiles", Switch, Qwen38, Default,
+     "Runs a long prompt chunk's Q6_K and Q8_0 experts on FP16 tensor cores, not MMQ. On: Qwen4-35B-A3B on sm_86."},
     {"pf-peer-cpu", Switch, Qwen38, OptIn,
      "Lets the CPU share short prompts with the peer prompt path. Off by default."},
     {"piped-concurrent", Switch, Qwen38, OptIn,

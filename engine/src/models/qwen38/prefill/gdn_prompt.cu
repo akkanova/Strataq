@@ -21,6 +21,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -509,21 +510,38 @@ void launch_scan(float* state, const float* history, const float* qkv, const flo
                                                                                              keys, control, y, T);
 }
 
+constexpr int64_t SMALLEST = 128;   // tokens; the separate kernels take fewer
+
+/// Gets the bytes of the steps' packets.
+template <class Shape> size_t get_packet_bytes(int64_t T) {
+    return (size_t) ((T + STEP - 1) / STEP) * (Sizes<Shape>::HK * sizeof(Keys) + Sizes<Shape>::HV * sizeof(Control));
+}
+
+bool is_wanted_here() {
+    static const int asked = strata::settings().tri("gdn-fused");
+    return runs_here_as_measured(asked);
+}
+
 }  // namespace
+
+size_t get_gdn_scratch_floats(int64_t T) {
+    return core::with_kernel_shape([&]<class Shape>() {
+        const size_t convolved = (size_t) (T * Sizes<Shape>::C);
+        if (T < SMALLEST || !is_wanted_here())
+            return convolved;
+        return std::min(convolved, std::max(get_packet_bytes<Shape>(T) / sizeof(float), (size_t) (SMALLEST * Sizes<Shape>::C)));
+    });
+}
 
 bool gdn_conv_recurrence_fused(float* history, const float* qkv, const float* conv_w, float* hbuf, float* state,
                                const float* gate, const float* beta, const float* z, const float* gamma, float eps,
                                float l2eps, core::GdnOutGate out_gate, float* y, uint16_t* y16, int64_t T, void* stream,
                                int64_t ld16) {
-    constexpr int64_t SMALLEST = 128;   // tokens
-    static const int asked = strata::settings().tri("gdn-fused");
     return core::with_kernel_shape([&]<class Shape>() {
         constexpr int HK = Sizes<Shape>::HK, HV = Sizes<Shape>::HV, C = Sizes<Shape>::C;
         const int64_t steps = (T + STEP - 1) / STEP;
         // the steps' packets take the place of the convolved rows, which are never written out
-        const size_t bytes = (size_t) steps * (HK * sizeof(Keys) + HV * sizeof(Control));
-        if (T < SMALLEST || bytes > (size_t) T * C * sizeof(float) || (uintptr_t) hbuf % 16 != 0 ||
-            (uintptr_t) qkv % 16 != 0 || !runs_here_as_measured(asked))
+        if (T < SMALLEST || (uintptr_t) hbuf % 16 != 0 || (uintptr_t) qkv % 16 != 0 || !is_wanted_here())
             return false;
         Keys* const keys = reinterpret_cast<Keys*>(hbuf);
         Control* const control = reinterpret_cast<Control*>(keys + HK * steps);
