@@ -180,8 +180,8 @@ public:
     std::function<void(int64_t upto)> wait_for_rows;
 
     /// Restore points inside the next run, in order: each gets the running state after its `at` tokens as the walk
-    /// goes past them, which is whole when `run` returns true.  So a point costs no chunk of its own, which would copy
-    /// most of its experts again.  Only where `copies_points()`.
+    /// goes past them, which is whole for every chunk that `on_chunk` was called for (`at` is -1 if a copy failed).
+    /// So a point costs no chunk of its own, which would copy most of its experts again.  Only where `copies_points()`.
     std::vector<core::RunningStateCopy*> points;
     /// Gets the running state before the next run, for a run that `should_stop` gives up in its first chunk (null:
     /// nobody needs it).  Each layer's state is copied just before the layer reads the chunk; a run given up copies the
@@ -239,7 +239,8 @@ public:
     /// Before any `bytes_needed` (the ring and the small-chunk buffers follow the limit); `init` also sets it.
     /// `by_default`: this path is one the share was measured on (CUDA, one GPU, no batch slots), so with the variable unset
     /// the share is on for chunks below 1024 tokens (STRATA_PREFILL_CPU_SHARE=0 turns it off).
-    static void arm_cpu_share(bool applies, bool by_default = false);
+    /// `limit`: the default share's limit where it is another than share_rules::default_share_limit (0: that one).
+    static void arm_cpu_share(bool applies, bool by_default = false, int64_t limit = 0);
 
     /// Layer-major prefill (STRATA_PREFILL_LAYER_MAJOR=1): true while `on_chunk` reports a sub-chunk before the end of
     /// its super-chunk.  The session state is already at the super-chunk's end then, so no checkpoint may be taken.

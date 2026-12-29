@@ -23,15 +23,13 @@ public:
     RowReadAhead(const RowReadAhead&) = delete;
     RowReadAhead& operator=(const RowReadAhead&) = delete;
 
-    /// Starts reading the rows of ids[from, to), giving up what is left of an earlier start.  At most kMostAhead
-    /// tokens beyond the last `wait`, as the cache is bounded.
+    /// Starts reading the rows of ids[from, to), giving up what is left of an earlier start.  It stays within a quarter
+    /// of the table's cache beyond the last `wait`, and reads nothing where that holds less than a chunk of the prompt.
     void start(const std::vector<int64_t>& ids, int64_t from, int64_t to);
     /// Waits until the rows of the tokens before `position` that `start` was asked for are in the cache.
     void wait(int64_t position);
     /// Gives up what is left.
     void stop();
-
-    static constexpr int64_t kMostAhead = 16384;   ///< a quarter of the default cache's rows
 
 private:
     void read();
@@ -43,6 +41,7 @@ private:
     std::condition_variable moved_;   ///< at_, wanted_ or stopped_ changed
     int64_t at_ = 0, end_ = 0;        ///< the rows of the tokens up to at_ are read; end_: where the thread ends
     int64_t wanted_ = 0;              ///< the last `wait`'s position
+    int64_t most_ahead_ = 0;          ///< tokens beyond that
     bool stopped_ = false;
     std::thread thread_;
 };

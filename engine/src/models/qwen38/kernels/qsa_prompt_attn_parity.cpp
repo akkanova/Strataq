@@ -363,10 +363,12 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps, bool dense = false) {
             ck(cudaEventSynchronize(e1), "time");
             cudaEventElapsedTime(&ms_im, e0, e1);
         }
-        // (the shared cells' p.v sums 64 keys in FP16)
-        const double tol = shares_cells ? 2e-3 : 1e-6, tol_v2 = shares_cells ? 2e-3 : 1e-4;
-        ok_im = err_im <= std::max(4.0 * err_old, tol * ref_scale) && d_iv <= tol_v2 * scale;
-        std::printf("%s %s %s ctx %lld, %lld queries: vs FP64 %.3g (v2 %.3g, FP32 %.3g); IMMA vs v2 %.3g (%.2g of scale); "
+        // (the shared cells' V and probabilities are FP16)
+        const double tol = shares_cells ? 1e-3 : 1e-6, tol_v2 = shares_cells ? 1e-3 : 1e-4;
+        ok_im = std::all_of(im.begin(), im.end(), [](float x) { return std::isfinite(x); }) &&
+                err_im <= std::max(4.0 * err_old, tol * ref_scale) && d_iv <= tol_v2 * scale;
+        std::printf("%s %s %s ctx %lld, %lld queries: vs FP64 %.3g (v2 %.3g, FP32 %.3g); IMMA vs v2 %.3g (%.2g of "
+                    "scale); "
                     "v2 %.3f -> IMMA %.3f ms per chunk (%.2fx)\n", ok_im ? "PASS" : "FAIL", fmt == 0 ? "fp16" : "int8",
                     shares_cells ? "shared cells" : "IMMA", (long long) ctx, (long long) nq,
                     err_im, err_new, err_old, d_iv, d_iv / scale, ms_v2 / reps, ms_im / reps, ms_v2 / ms_im);

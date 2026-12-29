@@ -477,6 +477,8 @@ private:
     void trim_ssd();
     /// Forgets the paused conversation at `p`, which --ssd-pause-mib has no room for.
     void forget_paused(std::vector<Paused>::iterator p);
+    /// Forgets the paused conversations whose file could not be written; `wait`: once all are written.
+    void forget_unwritten(bool wait);
     /// Gives back a paused conversation's pages in RAM, or deletes its files.
     void drop_pages(const Paused& p);
     /// Gets the bytes of the paused conversations in RAM (`in_ram`) or on the SSD.

@@ -80,8 +80,10 @@ void PagedEngine::save_conversations_for_restart() {
     if (!wait_model_state())
         return;
     for (const std::unique_ptr<Held>& h : held_)
-        if (h->is_resident() && !h->live.empty())
+        if (h->is_resident() && !h->live.empty()) {
             pause_for_capacity(*h);
+            forget_unwritten(true);   // (one file at a time: each holds a conversation's state twice as it is written)
+        }
     std::vector<std::pair<std::pair<int64_t, uint64_t>, uint64_t>> in_ram;   // (rank, serial), the highest first
     for (const Paused& p : paused_)
         if (p.file.empty())
@@ -90,14 +92,19 @@ void PagedEngine::save_conversations_for_restart() {
     const auto find = [this](uint64_t serial) {
         return std::find_if(paused_.begin(), paused_.end(), [&](const Paused& p) { return p.serial == serial; });
     };
-    for (const auto& [rank, serial] : in_ram)
+    for (const auto& [rank, serial] : in_ram) {
+        const auto p = find(serial);
+        if (p == paused_.end())
+            continue;
         // gone after a good copy: trim_ssd forgot it, so it would forget every one ranked lower too
-        if (move_to_ssd(find(serial)) && find(serial) == paused_.end())
+        if (move_to_ssd(p) && find(serial) == paused_.end())
             break;
+        forget_unwritten(true);
+    }
     const size_t kept =
         (size_t) std::count_if(paused_.begin(), paused_.end(), [](const Paused& p) { return !p.file.empty(); });
     const uint64_t bytes = get_paused_bytes(false);
-    std::erase_if(paused_, [](const Paused& p) { return !p.file.empty(); });   // (waits for the files' threads)
+    std::erase_if(paused_, [](const Paused& p) { return !p.file.empty(); });
     say("%zu conversations (%.1f GiB) kept on the SSD for the next start, in %.0f ms\n", kept,
         (double) bytes / 1073741824.0, get_ms_since(t0));
 }
@@ -217,6 +224,7 @@ void PagedEngine::end_preempted(size_t position) {
 
 int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>& ids, const ImageKeys& images,
                                        int64_t priority, bool reuse) {
+    forget_unwritten(false);
     const auto get_start = [&](const std::vector<int32_t>& live, const std::vector<int64_t>& points,
                                const ImageKeys& held_images) {
         return !reuse ? 0 : (int64_t) strata::core::get_resume_tokens(live, points, ids,
@@ -721,6 +729,14 @@ uint64_t PagedEngine::get_ram_pause_budget() const {
     return ram_placed_ ? 0 : ram.pages_for(settings_.tokens_max) * ram.page_bytes();
 }
 
+void PagedEngine::forget_unwritten(bool wait) {
+    std::erase_if(paused_, [wait](const Paused& p) {
+        return p.written.valid() &&
+               (wait || p.written.wait_for(std::chrono::seconds(0)) == std::future_status::ready) &&
+               !p.written.get().empty();
+    });
+}
+
 std::string PagedEngine::get_pause_file(uint64_t serial) const {
     return pause_prefix_ + std::to_string(serial) + ".bin";
 }
@@ -754,15 +770,23 @@ bool PagedEngine::start_pause_file(Paused& p, const std::string& path,
     p.head.points = head->points;
     p.head.cut = head->cut;
     p.head.last_tokens_at = head->last_tokens_at;
-    p.written = std::async(std::launch::async, [writer, head, identity = *identity_] {
+    // (what the thread needs moves out of the lambda, which lives as long as `written`)
+    p.written = std::async(std::launch::async, [writer = std::move(writer), head = std::move(head),
+                                                identity = *identity_]() mutable {
+        const auto file = std::move(writer);
+        const auto header = std::move(head);
         strata::platform::name_this_thread("strata-pause");
         strata::aux_cpus::pin_current_thread();
         std::string why;
-        if (!writer->finish(identity, *head, why)) {
-            why = why.empty() ? "its pause file could not be written" : why;
-            std::fprintf(stderr, "warning: strata: a paused conversation of %zu tokens is not kept: %s\n", head->live.size(),
-                         why.c_str());
+        try {
+            if (!file->finish(identity, *header, why) && why.empty())
+                why = "its pause file could not be written";
+        } catch (const std::exception& e) {   // (no memory for the header)
+            why = e.what();
         }
+        if (!why.empty())
+            std::fprintf(stderr, "warning: strata: a paused conversation of %zu tokens is not kept: %s\n",
+                         header->live.size(), why.c_str());
         return why;
     }).share();
     return true;

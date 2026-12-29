@@ -380,8 +380,8 @@ public:
         /// Called on one thread at a time, at least twice a second where the model can.
         std::function<void(int64_t)> on_progress;
     };
-    /// Tells the model that the engine will read `ids` from position `from` on (all but the last token) as soon as it has
-    /// made room for them, so that it may fetch meanwhile what the read needs from the SSD.  The read may not come.
+    /// Tells the model that the engine will read `ids` from position `from` on (all but the last token) as soon as it
+    /// has made room for them, so that it may fetch meanwhile what the read needs from the SSD.  The read may not come.
     virtual void expect_prompt(const std::vector<int64_t>& ids, int64_t from) {
         (void) ids;
         (void) from;

@@ -553,9 +553,9 @@ void PleTable::prefetch_rows(const uint32_t* rows16) {
 #endif
 }
 
-bool PleTable::can_warm_rows() const {
-    return impl_->mode == PleIo::Direct && impl_->reader.is_open() && impl_->reader.is_threaded() &&
-           impl_->reader.cache_capacity() > 0;
+uint64_t PleTable::get_cached_rows() const {
+    const bool can_warm = impl_->mode == PleIo::Direct && impl_->reader.is_open() && impl_->reader.is_threaded();
+    return can_warm ? impl_->reader.cache_capacity() : 0;
 }
 
 bool PleTable::warm_rows(const uint32_t* rows, size_t n_tokens) {

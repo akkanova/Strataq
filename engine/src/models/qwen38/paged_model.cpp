@@ -653,7 +653,7 @@ int run_paged_engine(int argc, char** argv) {
     if (!settings.expert_skip_hack)
         set_expert_skip_default(m, std::max(o.expert_cache, 0), kProgram.c_str());
     m.set_prompt_pinned_share();
-    m.arm_prompt_cpu_share();
+    m.arm_prompt_cpu_share(cards[lent.size()].link.to_gbps);
     ConversationDrafter drafter;
     SplitDrive split;
     // The lane borrows the verifiers, split drive and expert sources until its thread stops.
@@ -1634,15 +1634,22 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     if (!ok && !(refused && n <= conv_.sp.chunk()))   // (else a layer may have run past the last on_chunk)
         took = -1;
     const PartStates at_start{start ? &*start : nullptr};
-    if (std::string why; !ok && !refused && start && err == "cancelled" &&
+    if (std::string why; !ok && !refused && start && start->at >= 0 && err == "cancelled" &&
                          !keep_restore_point_from(parts, ids, from, false, &at_start, why, &*start))
         std::fprintf(stderr, "warning: strata: the stopped prompt's restore point at token %lld was not kept: %s\n",
                      (long long) from, why.c_str());
     if (!ok && keep_on_stop && refused && read_by_all > from)
         keep_read_by_all(parts, ids, read_by_all, ahead);
-    for (size_t i = 0; ok && i < points.size(); ++i) {
+    // (a read refused after its last chunk has gone past the points too, and its tokens stay)
+    std::string why;
+    for (size_t i = 0; (ok || (refused && took == n)) && i < points.size(); ++i) {
         const PartStates state{&points[i]};
-        ok = keep_restore_point_from(parts, ids, points[i].at, control.points[i].shared, &state, err, &points[i]);
+        if (points[i].at < 0 || keep_restore_point_from(parts, ids, points[i].at, control.points[i].shared, &state, why,
+                                                        &points[i]))
+            continue;
+        if (ok)
+            err = why;
+        return false;
     }
     return ok;
 }
@@ -1955,6 +1962,8 @@ bool PagedQwen::lay_out_prompt(const PagedCard& card, int64_t chunk, uint8_t* de
 }
 
 void PagedQwen::end_request() {
+    if (rows_ahead_)   // (a prompt given up)
+        rows_ahead_->stop();
     if (conv_.ver.early_used + conv_.ver.early_dropped > 0)
         std::fprintf(stderr, "strata-qwen4: early launch: %lld windows so far opened at their step, %lld undone\n",
                      (long long) conv_.ver.early_used, (long long) conv_.ver.early_dropped);

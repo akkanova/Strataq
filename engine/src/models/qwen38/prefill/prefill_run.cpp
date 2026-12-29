@@ -157,9 +157,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it
     int ple_buf = 0;
 
-    struct CopiesArrive {   // however the run ends: the points' owner may drop them then
+    struct CopiesArrive {   // however the run ends: the copies' owner may use or drop them then
         StateCopier* copier = nullptr;
-        ~CopiesArrive() { if (copier) (void) copier->finish(); }
+        std::vector<core::RunningStateCopy*> copies;
+        ~CopiesArrive() {
+            if (copier && !copier->finish())
+                for (core::RunningStateCopy* copy : copies)
+                    copy->at = -1;
+        }
     } copies_arrive;
     // the restore points' copies of the running state, and the start's, which is a point at the first chunk's first row
     std::vector<core::RunningStateCopy*> state_copies = points;
@@ -172,6 +177,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         if (!m.state_copier)
             m.state_copier = std::make_unique<StateCopier>(m.device);
         copies_arrive.copier = m.state_copier.get();
+        copies_arrive.copies = state_copies;
         for (core::RunningStateCopy* copy : state_copies)
             m.state_copier->prepare([copy, &ss, &g] {
                 std::string ignored;

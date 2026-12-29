@@ -2234,13 +2234,14 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
             return false;
         cudaStream_t st = (cudaStream_t) stream;
 #if !defined(__HIPCC__)
-        // --prompt-attn-union: eight neighbouring queries read their K/V cells once.  Gets which queries are done (null:
-        // none); the kernels below take the others.
+        // --prompt-attn-union: eight neighbouring queries read their K/V cells once.  Gets which queries are done
+        // (null: none); the kernels below take the others.
         const auto share_cells = [&]<bool ALL_CELLS, bool INT8>() -> const block_union::Tile* {
             static const bool on = strata::settings().is_on("prompt-attn-union", true);
             if constexpr (!ALL_CELLS)
                 if (on && !turing && n_q <= 65535)
-                    return block_union::launch<INT8>(q, pools, ids, steps, cap, s, attn, n_q, scratch, scratch_bytes, st);
+                    return block_union::launch<INT8>(q, pools, ids, steps, cap, s, attn, n_q, scratch, scratch_bytes,
+                                                     st);
             return nullptr;
         };
 #endif
@@ -2282,8 +2283,9 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
                 g_pa_imma = on < 0 ? 2 : on;   // 2: the default (on where the kernel can run)
             }
 #if !defined(__HIPCC__)
-            if (const auto* tiles = share_cells.template operator()<A, true>())
-                return launch_i8v3<Shape, A>(q, pools, ids, steps, cap, s, attn, n_q, st, tiles);
+            if (g_pa_imma != 0)   // (the kernel for the queries left over is its)
+                if (const auto* tiles = share_cells.template operator()<A, true>())
+                    return launch_i8v3<Shape, A>(q, pools, ids, steps, cap, s, attn, n_q, st, tiles);
 #endif
             if (!turing && (g_pa_imma == 1 || (g_pa_imma == 2 && strata::prompt_attn_imma_default(false, 80)))) return launch_i8v3<Shape, A>(q, pools, ids, steps, cap, s, attn, n_q, st);
             return launch_i8<Shape, A>(q, pools, ids, steps, cap, s, attn, n_q, st);

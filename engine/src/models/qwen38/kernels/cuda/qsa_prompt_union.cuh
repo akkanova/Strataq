@@ -16,9 +16,9 @@
 //   - q.k, int8: a query row becomes 15-bit integers under one scale, in two int8 halves (128 hi + lo).  The sums over
 //     the stored codes are exact, and the key's four scales are applied in FP32;
 //   - q.k, FP16: the query is split into two FP16 parts (22 bits), and the products are summed in FP32;
-//   - p.v: V is FP16 (int8 codes times their scale round to it) and so are the probabilities; the products are summed in
-//     FP32.  (Basalt-Ampere sums the 64 keys of a stage in FP16 for int8 K/V, as the RTX 30 series' tensor cores are twice
-//     as fast then.  That was no faster here and its errors were 2 to 8 times as large: docs/ENGINE_NOTES_RTX_3000.md.)
+//   - p.v: V is FP16 (int8 codes times their scale round to it) and so are the probabilities; the products are summed
+//     in FP32.  (Basalt-Ampere sums the 64 keys of a stage in FP16 for int8 K/V, as the RTX 30 series' tensor cores are
+//     twice as fast then.  That was no faster here, and its errors were 2 to 10 times as large.)
 namespace block_union {
 
 constexpr int kQueries = 8;         // that share a block, one warp each

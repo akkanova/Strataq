@@ -917,7 +917,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         ++gdn_index;
                     } else if (half == 0) {
                         // ======================= QSA (run_impl's) =======================
-                        if (!m.run_qsa_layer(v, ssp->qsa_states[qsa_index], s, l, p0, T, Impl::QsaStageOpts{}, {}, pt, err))
+                        if (!m.run_qsa_layer(v, ssp->qsa_states[qsa_index], s, l, p0, T, Impl::QsaStageOpts{}, {}, pt,
+                                             err))
                             return false;
                         ++qsa_index;
                     } else {
