@@ -70,6 +70,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/common/kernels/cuda/window_ops.cu
                           src/models/qwen38/kernels/cuda/verify_kernels.cu
                           src/common/kernels/cuda/iq_kernels.cu
+                          src/common/kernels/cuda/whole_row_experts.cu
                           src/models/qwen38/kernels/ngram.cpp
                           src/models/qwen38/ngram/ple_reader.cpp
                           src/base/platform/direct_file.cpp)

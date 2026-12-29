@@ -143,6 +143,9 @@
      "Lets CPUs with AVX-512 VNNI but no VBMI use the AVX-512 expert path (changes output). Off by default."},
     {"w4a8-cfg", Int, Shared, Experimental,
      "Picks one of four tile configurations (0 to 3) for the W4A8 IQ4 expert kernel. Default 0."},
+    {"whole-row-experts", Switch, Shared, Rollback,
+     "Loads whole rows of Q6_K, Q8_0 and MXFP4 experts at once (NVIDIA from Ampere on). On by default; 0 uses the "
+     "older kernels."},
     // ---- The paged engines (strata-qwen4, strata-ds41): paged_start.cpp, read_paged_settings; `true`: live
     {"route-log", Text, Shared, Debug,
      "Writes each decoded token's router inputs and expert picks (strata-ds41: and where each picked expert was) to "

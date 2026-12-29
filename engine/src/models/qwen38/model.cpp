@@ -426,9 +426,7 @@ int Model::apply_options(LoadState& ls) {
                 std::find(o.native_dense_gguf.begin(), o.native_dense_gguf.end(), o.ple_gguf) == o.native_dense_gguf.end())
                 o.native_dense_gguf.push_back(o.ple_gguf);
         }
-        // STRATA_HC_Q8 (8-bit hyper-connection weights) is off on CUDA unless set, also for a file that carries the
-        // projections as Q8_0 (Unsloth's UD-* files): it was not measured there with strata-qwen4.  The HIP defaults
-        // (gfx1151, gfx12) are hc_q8_env's in native_dense.cpp.
+        strata::core::NativeDense::choose_hc_q8(o.native_dense_gguf);
         // Plan v0.3 (24 Sep): the CPU experts stay on the VNNI kernel.  The llama.cpp-CPU-exact q8_0 contract
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
     }

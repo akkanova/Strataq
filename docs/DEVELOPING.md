@@ -139,8 +139,8 @@ start log names what it set.
 
 `STRATA_HC_Q8` makes strata-qwen4 read the hyper-connection down and up projections as 8-bit (Q8_0) weights instead of
 bf16: the file's own Q8_0 bytes, or a copy made when a bf16 pack loads. Unset or `auto`, it is on for Strix Halo
-(gfx1151) and RDNA4 (gfx12) cards, and off on every other card, NVIDIA included; `STRATA_GFX12_DEFAULTS=0` keeps it off
-on gfx12. `1` turns it on, any other value off. The answers are not the same: a greedy answer can take another token at
+(gfx1151) and RDNA4 (gfx12) cards; `STRATA_GFX12_DEFAULTS=0` keeps it off on gfx12. On NVIDIA cards it is on for a file
+that stores these weights as Q8_0, where bf16 copies only take more memory and time. `1` turns it on, any other value off. The answers are not the same: a greedy answer can take another token at
 a near tie. Upstream measured decode about 9% faster on Strix Halo, and on an RTX A4000 (IQ3_XXS, five texts of 1,000
 tokens) the same top token as bf16 at 95.4% of positions, KL 0.025.
 
