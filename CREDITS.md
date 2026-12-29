@@ -38,12 +38,16 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
   - in `engine/src/common/kernels/cuda/`, the grouped experts that load whole rows of weights at once
     (`whole_row_experts.cu`), the Q8_0 products on int8 tensor cores (`native_q8_0_mma.cu`) and the 2-bit copy that
     scores a drafter's output layer (`q8_0_screen.cu`);
+  - the prompt attention in which eight neighbouring tokens read their cells once
+    (`engine/src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh`), itself adapted from ninfer;
   - the ideas of its peer mode, in which a second GPU computes experts while the first runs every layer
     (`engine/src/models/qwen38/lent_window.cpp`), and of moving experts while the drafter guesses;
   - the lookup that continues tables and lists (`engine/src/common/spec/series_drafter.cpp`), and how a lookup follows
     its source (`suffix_drafter.cpp`).
 - [libstrix](https://github.com/asf0/libstrix) by asf0 (MIT): the workgroup barrier of the gfx1151 fused prompt experts.
   See `engine/third_party/libstrix/NOTICE.md`.
+- [ninfer](https://github.com/Neroued/ninfer) by Neroued and its contributors (Apache-2.0; see
+  `engine/third_party/ninfer/NOTICE.md`): the block-union prompt attention above.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen).
 - Strata's web page, which Strataq's TypeScript app replaced: its Monitor tab started from @code-martin's dashboard

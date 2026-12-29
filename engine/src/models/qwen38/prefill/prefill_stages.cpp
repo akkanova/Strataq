@@ -509,7 +509,8 @@ bool Prefill::Impl::run_qsa_layer(const core::LayerView& v, const core::QsaState
         }
     }
     if (!gated &&
-        (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, sel, m.steps_dev, m.cap, s, m.attn, T, cs))) {
+        (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, sel, m.steps_dev, m.cap, s, m.attn, T, cs,
+                                                             m.attn_h, (uint64_t) T * ZV * sizeof(uint16_t)))) {
         for (int64_t t0 = 0; t0 < T; t0 += m.attn_batch) {
             const int64_t nb = std::min(m.attn_batch, T - t0);
             const int32_t* ids = strata::kernels::get_selection_row(sel, t0, m.cap);

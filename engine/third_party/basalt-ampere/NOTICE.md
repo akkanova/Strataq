@@ -7,6 +7,8 @@ fork of [Basalt](https://github.com/jesdga95/basalt):
   replay the plain kernel's order.
 - `src/common/kernels/cuda/q8_0_screen.cu`: the 2-bit copy of an output layer, its fit and its scoring.
 - `src/common/kernels/cuda/whole_row_experts.cu`: grouped experts that load whole rows of weights at once.
+- `src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh`: the prompt attention in which eight neighbouring queries
+  read their cells once, which Basalt adapted from ninfer (Apache-2.0, `third_party/ninfer/NOTICE.md`).
 
 MIT License
 

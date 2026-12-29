@@ -498,6 +498,8 @@ constexpr SettingInfo kSettings[] = {
     {"primary-device", Int, Qwen38, OptIn, "Picks which visible GPU is the primary one (Windows). Default 0."},
     {"prompt-attn-imma", Switch, Qwen38, OptIn,
      "Uses int8 tensor cores for int8-KV prompt attention. 0 or 1 forces it; unset follows the card."},
+    {"prompt-attn-union", Switch, Qwen38, Default,
+     "Reads the cells of eight neighbouring tokens once in Qwen4-35B-A3B's prompt attention. On by default (CUDA)."},
     {"qfuse", Switch, Qwen38, Default,
      "Has the producing kernels write the q8_1 activation images directly. The gfx1151 defaults turn it on."},
     {"qsa-cluster", Switch, Qwen38, OptIn,
