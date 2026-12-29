@@ -166,6 +166,9 @@ struct PagedModelFacts {
     /// The most restore points inside a read that read_prompt keeps on its way (PromptControl::points); the engine ends
     /// its reads at the others.
     int points_while_reading = 0;
+    /// The prompt path borrows memory only for the long runs of a read that no answer waits for (get_prompt_chunk's
+    /// `alone`), so the engine lends it none beside answers.
+    bool borrows_only_alone = false;
     /// The adaptive tier lets an expert take the place of one of another layer (choose_swaps_across_layers): one
     /// card runs all layers, and all experts have the same size.
     bool swaps_across_layers = false;
@@ -391,7 +394,8 @@ public:
     /// too when `drafting`.  `took` gets the tokens read: fewer than `n` after a yield, when the engine runs other
     /// conversations' decode steps before it reads on; -1 after a failure that left the state past the chunks
     /// on_chunk reported (a stop inside a run), when the engine takes the conversation back to a restore point.
-    /// `ids` is the whole prompt; the engine reads it in spans that end at its restore points.
+    /// `ids` is the whole prompt; the engine reads it in spans that end at its restore points, but for those that the
+    /// model keeps on the way (PromptControl::points).
     virtual bool read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n,
                              bool drafting, const PromptControl& control, int64_t& took, std::string& err) = 0;
     /// Supplies the consumed tokens for each row's conversation, valid until run_rows returns.

@@ -467,9 +467,12 @@ private:
     /// Moves the lowest-priority conversation paused in RAM to the SSD (forgetting it when the copy fails); false when
     /// none is there.
     bool move_down();
-    /// Moves paused conversation `p`, in RAM, to the SSD.  False when it is forgotten instead, as the copy failed or
-    /// --ssd-pause-mib has no room for it.
+    /// Moves paused conversation `p`, in RAM, to the SSD.  False when it is forgotten instead, as the copy failed or it
+    /// is larger than --ssd-pause-mib; true also when it is forgotten because those on the SSD rank higher.
     bool move_to_ssd(std::vector<Paused>::iterator p);
+    /// Tells whether --ssd-pause-mib has room for `p` once trim_ssd has forgotten those that rank lower: a file that
+    /// it would delete at once is not worth writing.
+    bool has_ssd_room(const Paused& p);
     /// Forgets paused conversation `p` for want of room on the SSD.
     void forget_paused(std::vector<Paused>::iterator p);
     /// Moves the lowest-priority conversations paused in RAM to the SSD while those in RAM take more than the budget.
@@ -479,6 +482,7 @@ private:
     void trim_ssd();
     /// Forgets the paused conversations whose file could not be written; `wait`: once all are written.
     void forget_unwritten(bool wait);
+    std::shared_future<std::string> last_written_;   ///< the newest Paused::written: one file is written at a time
     /// Gives back a paused conversation's pages in RAM, or deletes its files.
     void drop_pages(const Paused& p);
     /// Gets the bytes of the paused conversations in RAM (`in_ram`) or on the SSD.

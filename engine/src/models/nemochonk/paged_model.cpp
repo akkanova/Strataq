@@ -304,6 +304,7 @@ public:
         facts.row_bytes = (uint64_t) g.n_embd * sizeof(float);
         facts.lends_for_prompts = facts.adapts_lent_experts = true;
         facts.points_while_reading = kPointsInRun;
+        facts.borrows_only_alone = true;
         facts.keeps_read_start = true;   // (get_state_copy)
         std::vector<uint64_t> sizes = facts.expert_bytes;
         std::erase(sizes, 0);

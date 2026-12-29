@@ -356,7 +356,7 @@ bool PagedEngine::make_room(Held& h, int64_t tokens, std::string& err, std::opti
 
 bool PagedEngine::lend_prompt_buffers(int64_t tokens, std::string& err) {
     const int64_t ceiling = settings_.prompt_chunk;
-    if (ceiling <= 0)
+    if (ceiling <= 0 || (facts_.borrows_only_alone && is_decoding()))
         return true;
     if (!model_.wait_state(err))   // (a lend copies pages that the model's writes in flight may still change)
         return false;
@@ -558,6 +558,10 @@ bool PagedEngine::pause(Held& h, std::string& err, bool ram_only) {
         p.file = get_pause_file(p.serial);
         p.head.cut = get_saved_cut();
         p.bytes = h.get_bytes();
+        if (!has_ssd_room(p)) {
+            err = "--ssd-pause-mib has no room for it";
+            return false;
+        }
     }
     bool ok = true;
     for (size_t k = 0; in_ram && ok && k < h.parts.size(); ++k) {
@@ -649,17 +653,10 @@ bool PagedEngine::move_down() {
 }
 
 bool PagedEngine::move_to_ssd(std::vector<Paused>::iterator p) {
-    const uint64_t budget = (uint64_t) settings_.ssd_pause_mib << 20;
-    if (p->bytes > budget) {   // (writing it first would take a second a GB)
+    if (!has_ssd_room(*p)) {
+        const bool too_large = p->bytes > (uint64_t) settings_.ssd_pause_mib << 20;
         forget_paused(p);
-        return false;
-    }
-    // (nor is a file written that trim_ssd would delete at once)
-    const auto lowest = find_lowest(false);
-    if (get_paused_bytes(false) + p->bytes > budget &&
-        (lowest == paused_.end() || std::pair{p->priority, p->used} < std::pair{lowest->priority, lowest->used})) {
-        forget_paused(p);
-        return true;
+        return !too_large;
     }
     std::string err;
     const std::string file = get_pause_file(p->serial);
@@ -674,6 +671,15 @@ bool PagedEngine::move_to_ssd(std::vector<Paused>::iterator p) {
     say("warning: moving a paused conversation to the SSD failed, so it is forgotten: %s\n", err.c_str());
     paused_.erase(p);
     return false;
+}
+
+bool PagedEngine::has_ssd_room(const Paused& p) {
+    const uint64_t budget = (uint64_t) settings_.ssd_pause_mib << 20;
+    if (p.bytes > budget)
+        return false;
+    const auto lowest = find_lowest(false);
+    return get_paused_bytes(false) + p.bytes <= budget ||
+           (lowest != paused_.end() && std::pair{p.priority, p.used} >= std::pair{lowest->priority, lowest->used});
 }
 
 void PagedEngine::trim_ram() {
@@ -764,6 +770,8 @@ std::vector<strata::core::PauseSection> PagedEngine::get_ram_sections(uint64_t s
 
 bool PagedEngine::start_pause_file(Paused& p, const std::string& path,
                                    const std::vector<strata::core::PauseSection>& sections, std::string& err) {
+    if (last_written_.valid())   // (each writer holds its conversation's state in RAM, up to 1.4 GB of Qwen's)
+        last_written_.wait();
     auto writer = std::make_shared<strata::core::PauseFileWriter>();
     if (!find_identity(err) || !writer->start(path, p.head, sections, err))
         return false;
@@ -794,6 +802,7 @@ bool PagedEngine::start_pause_file(Paused& p, const std::string& path,
                          header->live.size(), why.c_str());
         return why;
     }).share();
+    last_written_ = p.written;
     return true;
 }
 
