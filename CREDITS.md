@@ -37,6 +37,9 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
   (`data/expert-profile-qwen4.bin`) and kernels for RTX 30 series cards, as noted where they are.
 - [libstrix](https://github.com/asf0/libstrix) by asf0 (MIT): the workgroup barrier of the gfx1151 fused prompt experts.
   See `engine/third_party/libstrix/NOTICE.md`.
+- [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) (MIT, Copyright (c) 2026 Jesús Gulfo): the grouped GPU
+  experts that load whole rows of MXFP4 weights at once, which
+  `engine/src/common/kernels/cuda/whole_row_experts.cu` follows.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen).
 - Strata's web page, which Strataq's TypeScript app replaced: its Monitor tab started from @code-martin's dashboard
