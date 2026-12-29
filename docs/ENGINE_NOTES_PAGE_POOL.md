@@ -74,12 +74,14 @@ The `WindowPlanner` chooses each window by the time it measured (`DraftPolicy` e
   `strata-ds41`. `--lookahead` (default 7), `--rows`, `--mtp-max-t` and the confidence limits (`--draft-confidence-pct`,
   `--draft-cumulative-pct`; request keys `dspark_conf`, `dspark_cum` / `spec_cum`, `spec`) still cap it.
 - A lookup is checked instead of asking the drafter when it should write more tokens per millisecond.
-- The drafter makes at least one guess in every other step, also where none pays.
+- The drafter makes at least one guess in every step without a lookup, also where none pays.
 
 Steps of one conversation teach the costs; steps of several only teach the shares of kept guesses. A new conversation
 starts with the costs that the last one learned.
 
-Sampled requests look up too, and it does not change what their answers are drawn from. A lookup's guess is fixed before
+Sampled requests look up too under the draft rules `exact` and `speculative`, and it does not change what their answers
+are drawn from. (The other rules keep a guess that is merely likely enough. A lookup guesses that the text repeats
+itself, so with them it would make answers repeat themselves more.) A lookup's guess is fixed before
 anything is drawn, so a row keeps it as often as it would draw that token (`step_test` and `row_sampler_test` check the
 distributions). For the same reason the planner chooses a lookup before the drafter runs, and learns from a step only
 once no later step draws for its positions again. In `strata-ds41`, only greedy requests look up.

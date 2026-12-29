@@ -933,8 +933,10 @@ uint64_t PagedEngine::get_weight_bytes(uint64_t& experts) const {
 
 void PagedEngine::apply_settings() {
     step_.settings = settings_.step;
-    step_.settings.lookup_rows = std::min({settings_.step.lookup_rows, facts_.max_rows,
-                                           facts_.plans_drafts ? INT_MAX : settings_.step.lookahead + 1});
+    step_.settings.lookup_rows = std::min(settings_.step.lookup_rows, facts_.max_rows);
+    if (!facts_.plans_drafts)
+        step_.settings.lookup_rows = std::min({step_.settings.lookup_rows, settings_.step.rows,
+                                               settings_.step.lookahead + 1});
     const int stages = model_.get_pipeline_stages();
     const int concurrent = settings_.step.concurrent;
     int groups = settings_.batch_groups == 0 ? std::min(stages, concurrent) : (int) settings_.batch_groups;

@@ -268,7 +268,8 @@ constexpr SettingInfo kSettings[] = {
     {"route-prior-pct", Int, Shared, Experimental,
      "Treats experts already on the GPU as this many percent more likely when a token's experts are picked. "
      "Changes answers. Default 0.", true},
-    {"rows", Int, Shared, Default, "Sets the rows one step runs for all its conversations and drafts.", true},
+    {"rows", Int, Shared, Default, "Sets the rows one step runs for all its conversations and drafts; a lone conversation's lookups have "
+     "lookup-rows in strata-qwen4 and strata-nemochonk.", true},
     {"save-on-shutdown", Text, Shared, Default,
      "Saves the conversations to the SSD when the engine ends, for the next start: on or off. Default off.", true},
     {"ssd-pause-mib", Int, Shared, Default,

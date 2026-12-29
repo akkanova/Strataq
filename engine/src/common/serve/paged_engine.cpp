@@ -445,7 +445,10 @@ bool PagedEngine::serve_request(Command& command, bool admit) {
         h.dec.pos = n - 1;
         h.dec.max_new = std::min<int64_t>(max_new, settings_.conversation_context - n);
         const bool greedy = smp.temperature <= 0.0f;
-        const int suffix_draft = greedy || facts_.plans_drafts ? (int) settings_.suffix_draft : 0;
+        // (a lookup guesses that the text repeats itself: a rule that favours guesses would make answers do so)
+        const bool looks_up = greedy || (facts_.plans_drafts &&
+            strata::kernels::keeps_distribution(settings_.draft_rule.value_or(facts_.draft_rule)));
+        const int suffix_draft = looks_up ? (int) settings_.suffix_draft : 0;
         // (a chain follows guesses that a sampled request's drafter drew, which each model judges by their own lists)
         const int lookup_chain = greedy ? (int) settings_.lookup_chain : 0;
         // Auto may load the model drafter during this request; its proposal callback checks whether it is loaded.

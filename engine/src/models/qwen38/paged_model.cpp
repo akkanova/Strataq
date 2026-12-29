@@ -1880,7 +1880,6 @@ bool PagedQwen::switch_drafter(bool on, std::string& err) {
                 return i < c.lent.size() && c.lent[i] != strata::core::kNotResident;
             });
         });
-        most = card.experts.count_fitting(ranking);
     }
     card.experts.set_ranking(ranking, on ? std::min(most, card.experts.count_fitting(ranking)) : most);
     return true;
@@ -2035,7 +2034,10 @@ std::vector<int> take_lenders(Options& o, PagedSettings& s) {
         if (is_integrated)
             return {};
         const uint64_t taken = s.get_vram_reserve_bytes() + kBuffers;
-        gpus.push_back({d, strata::core::get_card_speed(d), free - std::min(free, taken)});
+        uint64_t room = free - std::min(free, taken);
+        if (const int64_t asked = s.get_gpu_mib((size_t) d); asked >= 0)
+            room = std::min(room, (uint64_t) asked << 20);
+        gpus.push_back({d, strata::core::get_card_speed(d), room});
     }
     const uint64_t ram = strata::serve::get_ram_pool_bytes(s, o.resident_headroom, model->expert_bytes);
     const strata::core::LendingPlan plan =

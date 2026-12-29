@@ -21,7 +21,8 @@ namespace strata::spec {
 /// The settings that shape a step.
 struct StepSettings {
     int concurrent = 1;   ///< the most conversations that decode in the same step
-    int rows = 8;         ///< the most rows each group computes; at least its active conversation count
+    /// The most rows each group computes, but for lookup_rows; at least its active conversation count
+    int rows = 8;
     int lookahead = 0;    ///< the most guesses one conversation may add to a step; 0 turns drafting off
     int model_lookahead = -1; ///< --mtp-max-t minus one; negative leaves the model draft width uncapped.
     int groups = 1;       ///< The pipeline groups selected from live concurrency; 1 keeps the serial path.
