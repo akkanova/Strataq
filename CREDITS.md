@@ -32,6 +32,9 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
   `engine/third_party/strata-ggml/LICENSE`.
 - [Project Maya](https://github.com/mw00/project-maya) by Peasant Smith (mw00) and its contributors (MIT): the
   DeepSeek-V4.1 engine. See `engine/third_party/project-maya/NOTICE.md`.
+- [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) by Jesús Gulfo (MIT): the method of the Q8_0 products on int8 tensor cores (`native_q8_0_mma.cu`) and
+  the 2-bit copy that scores a drafter's output layer (`q8_0_screen.cu`), both in `engine/src/common/kernels/cuda/`. See
+  `engine/third_party/basalt-ampere/NOTICE.md`.
 - [libstrix](https://github.com/asf0/libstrix) by asf0 (MIT): the workgroup barrier of the gfx1151 fused prompt experts.
   See `engine/third_party/libstrix/NOTICE.md`.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
