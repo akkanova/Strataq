@@ -423,12 +423,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
 
   # Mistral 5 NemoChonk (src/models/nemochonk), whose engine is strata-nemochonk: its own kernels
-  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
+  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attend_long.cu
+              src/models/nemochonk/kernels/cuda/attention.cu
               src/models/nemochonk/kernels/cuda/feed_forward.cu src/models/nemochonk/kernels/cuda/gdp.cu
               src/models/nemochonk/kernels/cuda/request.cu src/models/nemochonk/kernels/cuda/residual.cu
               src/models/nemochonk/kernels/cuda/router.cu)
   target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
+  target_link_libraries(strata_nemochonk_kernels PUBLIC strata_kernels strata_core strata_artifact)
   if(STRATA_BUILD_TESTS)
     # each kernel against its formula in double precision; needs a GPU, no model
     foreach(_t attention_parity gdp_parity layer_parity)

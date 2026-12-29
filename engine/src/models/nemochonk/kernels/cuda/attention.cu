@@ -1,6 +1,7 @@
 // src/models/nemochonk/kernels/cuda/attention.cu - see include/strata/models/nemochonk/kernels/attention.hpp.
 #include "strata/models/nemochonk/kernels/attention.hpp"
 
+#include "attend_long.hpp"
 #include "strata/common/kernels/f16_bits.hpp"
 #include "strata/common/kernels/launch_check.hpp"
 #include "strata/models/common/kernels/attend_cells.cuh"
@@ -22,6 +23,7 @@ using models::attend_cells::divide_up;
 constexpr int kThreads = 256, kWarps = kThreads / 32;
 constexpr int H = 16, D = 256;                 // query heads and their width
 constexpr int kIndexHeads = 4, kIndexDim = 128;
+constexpr int kStepTokens = 16;                // more are a prompt's
 constexpr int kSearchTokens = 16;              // tokens of one index search launch: bounds its scratch
 static_assert(Geometry{}.n_head == H && Geometry{}.head_dim == D && Geometry{}.idx_top_k == kTopK);
 static_assert(Geometry{}.idx_heads == kIndexHeads && Geometry{}.idx_key_dim == kIndexDim);
@@ -108,6 +110,10 @@ void attend(const KvRows& kv, int64_t first, const float* q, const int32_t* ids,
             void* stream) {
     check_arguments(kv && kv.bytes == MqaCache::kKvBytes && first >= 0 && q && out && n_tok > 0 &&
                         (ids || first + n_tok <= kTopK) && scratch, "attend");
+    if (n_tok > kStepTokens && has_attend_long()) {
+        attend_long(kv, first, q, ids, out, n_tok, stream);
+        return;
+    }
     models::attend_cells::attend<1>(kv, {ids, kTopK}, first, q, out, n_tok, scratch, (cudaStream_t) stream);
 }
 
