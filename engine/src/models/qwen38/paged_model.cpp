@@ -278,6 +278,8 @@ public:
     bool read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n, bool drafting,
                      const PromptControl& control, int64_t& took, std::string& err) override {
         const bool ok = read_prompt_core(parts, ids, from, n, drafting, control, took, err);
+        if (!ok && rows_ahead_)   // (one given up between two chunks waits, a little ahead, for the next `start`)
+            rows_ahead_->stop();
         pcie_auto_.mark(m_.drive.d.ms_run, m_.drive.d.multi_misses);   // the prompt's windows are not the decode's
         return ok;
     }
@@ -1961,8 +1963,6 @@ bool PagedQwen::lay_out_prompt(const PagedCard& card, int64_t chunk, uint8_t* de
 }
 
 void PagedQwen::end_request() {
-    if (rows_ahead_)   // (a prompt given up)
-        rows_ahead_->stop();
     if (conv_.ver.early_used + conv_.ver.early_dropped > 0)
         std::fprintf(stderr, "strata-qwen4: early launch: %lld windows so far opened at their step, %lld undone\n",
                      (long long) conv_.ver.early_used, (long long) conv_.ver.early_dropped);

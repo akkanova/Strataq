@@ -15,7 +15,24 @@ StateCopier::~StateCopier() {
     }
 }
 
+void StateCopier::prepare(std::function<bool()> size) {
+    failed_ = false;
+    sizing_.push_back(std::async(std::launch::async, [size = std::move(size)] {
+        try {
+            return size();
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+    }));
+}
+
 bool StateCopier::copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream) {
+    failed_ = !queue_copy(to, offset, from, bytes, stream) || failed_;
+    return !failed_;
+}
+
+bool StateCopier::queue_copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes,
+                             cudaStream_t stream) {
     if (bytes == 0)
         return true;
     Slot& slot = slots_[next_];
@@ -48,11 +65,11 @@ bool StateCopier::copy(std::vector<uint8_t>& to, size_t offset, const void* from
 }
 
 bool StateCopier::finish() {
-    bool ok = true;
     for (Slot& slot : slots_)
         if (slot.emptied.valid())
-            ok = slot.emptied.get() && ok;
-    return take_sizes() && ok;
+            failed_ = !slot.emptied.get() || failed_;
+    failed_ = !take_sizes() || failed_;
+    return !failed_;
 }
 
 /// Waits until the vectors have their sizes (on the worker's thread, or while it has no jobs).

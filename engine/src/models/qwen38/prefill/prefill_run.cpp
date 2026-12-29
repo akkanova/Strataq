@@ -697,11 +697,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             if (T >= kPacedTokens) {
                 const int64_t finished = m.pacer.finish_step(cs);
                 if (on_progress) on_progress(p0 + T * finished / (LE - LB + 1));
-                if (next_ == nullptr && hand_in_ == nullptr && is_stopped(err)) {
-                    if (!finish_start(l))
-                        err = "prefill: the copy of the running state before a stopped read failed";
-                    return false;
-                }
+            }
+            const bool may_stop = T >= kPacedTokens || (start != nullptr && c0 == 0 && l == LB);
+            if (may_stop && next_ == nullptr && hand_in_ == nullptr && is_stopped(err)) {
+                if (!finish_start(l))
+                    err = "prefill: the copy of the running state before a stopped read failed";
+                return false;
             }
             core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
             if (l > LB) pf_step("reading the prompt (batched, step sync): the experts and the rest of layer", l - 1);

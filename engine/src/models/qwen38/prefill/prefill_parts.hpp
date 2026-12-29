@@ -342,12 +342,14 @@ public:
     StateCopier(const StateCopier&) = delete;
     StateCopier& operator=(const StateCopier&) = delete;
     ~StateCopier();
-    /// Runs `size` on a thread of its own; it gives the vectors of the copies that follow their size.
-    void prepare(std::function<bool()> size) { sizing_.push_back(std::async(std::launch::async, std::move(size))); }
+    /// Runs `size` on a thread of its own; it gives the vectors of the copies that follow their size. Forgets the
+    /// failure of earlier copies, which `finish` was called for.
+    void prepare(std::function<bool()> size);
     /// Queues a copy of `bytes` at `from`, as they are when `stream` gets there, to `offset` in `to`. False when the
     /// GPU or an earlier copy failed.
     bool copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream);
-    /// Waits until every copy has arrived; false when one failed. The vectors must live until then.
+    /// Waits until every copy has arrived; false when one since `prepare` failed, however often it is asked. The
+    /// vectors must live until then.
     bool finish();
 
 private:
@@ -357,9 +359,11 @@ private:
         cudaEvent_t filled = nullptr;
         std::future<bool> emptied;   ///< valid while the slot holds a copy that is on its way
     };
+    bool queue_copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream);
     bool take_sizes();
 
     int device_;
+    bool failed_ = false;   ///< a copy since the last `prepare` failed (the caller's thread only)
     std::array<Slot, 6> slots_;
     size_t next_ = 0;
     std::vector<std::future<bool>> sizing_;
