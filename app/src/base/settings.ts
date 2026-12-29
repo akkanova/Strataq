@@ -405,8 +405,8 @@ export const SETTINGS: readonly SettingInfo[] = [
         help: t('Fills the GPU with the experts this profile lists at start, instead of learning them from use. '
             + 'Default: for a Qwen model, the profile its engine learned from your use and saved in the model\'s '
             + 'pack (strataq-packs/<model>/expert-profile.bin), or before the first save, the profile for Qwen3.8 '
-            + 'in Strataq\'s data folder if it fits the model; for DeepSeek, the profile in its pack, which Strataq '
-            + 'copies there from its data/dsv41 folder.', 'setting.expert-profile'),
+            + 'or Qwen4 in Strataq\'s data folder if it fits the model; for DeepSeek, the profile in its pack, which '
+            + 'Strataq copies there from its data/dsv41 folder.', 'setting.expert-profile'),
     },
     {
         flag: '--vision', label: t('Read pictures'), kind: 'switch', default: 'on',

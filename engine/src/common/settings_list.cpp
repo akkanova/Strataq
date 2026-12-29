@@ -366,7 +366,7 @@ constexpr SettingInfo kSettings[] = {
      "Splits the layer-split hand-off into N pieces (2 to 16) so the next stage starts earlier. Off by default."},
     {"hc-q8", Switch, Qwen38, Default,
      "Reads the hyper-connection projections as Q8_0 (1, 0, auto). Auto: on for HIP gfx1151 and gfx12 (unless "
-     "gfx12-defaults=0), else off."},
+     "gfx12-defaults=0) and, on NVIDIA cards, for a file that stores them so; else off."},
     {"hc-req8", Switch, Qwen38, OptIn,
      "Requantizes the hyper-connection projections to int8 at load to save VRAM; changes output. Off."},
     {"hc-upmix", Switch, Qwen38, Default,
