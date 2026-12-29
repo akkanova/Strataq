@@ -535,3 +535,63 @@ for every token at some 660 GB/s, close to what the card's memory can do. Only t
 step reads them once for all of its tokens. Checking three guesses, a step took 22 ms on both cards, making the guesses
 included. So 100 tok/s need 2.2 tokens a step: 1.2 of 3 guesses right. The commit that added the drafter counted 39 to
 44% right in three chats on a Strix Halo.
+
+## Dense products on tensor cores (29 December 2026)
+
+A decode window multiplies about 2 GB of dense Q8_0 weights for Qwen4-35B, and 4.4 GB for Mistral 5 Nano. The plain
+kernel reads them at 650-700 GB/s for one token, about what the 3080's memory can do. But it reads each token's
+activations again for every weight row, so at 8 tokens it fell to about 330 GB/s. `native_q8_0_mma.cu` computes the
+integer dots of 16 rows and 8 tokens at once on tensor cores and adds the terms in the plain kernel's order, so every
+output keeps its bits. Milliseconds for the Q8_0 products of a window (`q8_gemv_bench --model qwen4` or `mistral5`,
+weights cold; `STRATA_Q8_MMA=0` gives "before"):
+
+| Tokens | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B, RTX 3080, before | 3.45 | 3.67 | 4.00 | 4.12 | 4.69 | 5.32 | 5.90 | 6.49 |
+| Qwen4-35B, RTX 3080, now | 3.44 | 3.64 | 3.79 | 3.83 | 4.05 | 4.12 | 4.20 | 4.33 |
+| Mistral 5 Nano, RTX 3080, before | 6.92 | 7.07 | 7.35 | 7.62 | 8.68 | 9.95 | 11.12 | 12.45 |
+| Mistral 5 Nano, RTX 3080, now | 6.91 | 7.07 | 7.28 | 7.42 | 7.94 | 8.20 | 8.28 | 8.45 |
+| Qwen4-35B, RTX 3060, before | 6.63 | 6.98 | 7.81 | 8.15 | 9.46 | 10.80 | 12.10 | 13.62 |
+| Qwen4-35B, RTX 3060, now | - | - | 7.33 | 7.47 | 7.79 | 7.91 | - | 8.26 |
+
+16 tokens in one launch took about 5.9 ms for Qwen4-35B, against 13.2 as two launches of the plain kernel (a prototype
+of the same kernel). On the same shapes, Basalt-Ampere's `native_mmvq` took 4.9 ms for 8 tokens and 8.2 for 16. Its
+`dense_tc`, which by its code it picks for this model's projections, took 4.25 and 8.65, and rounds differently.
+
+Other kernels of the same window, 8 tokens, on the RTX 3080:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Hyper-connection read of Qwen4-35B, Q8_0 (`gr_q8_mma_parity --bench`) | 37.7 µs | 24.0 µs |
+| The same for 3 tokens (still the plain kernels) | 21.0 µs | 19.9 µs |
+| BF16 router, 2048 -> 256 | 12.9-13.6 µs | 8.2 µs |
+| BF16 gate of one row | 7.7-8.1 µs | 3.9 µs |
+| Shared expert's gate and up products, in one launch instead of two | 11.5 µs | 7.7 µs |
+| Draft head, 106,299 rows, one token | 324 µs | 105 µs |
+
+The draft head is the only one that is not bit for bit the same. Its rows are scored from a 2-bit copy (65 MiB), and
+those within 5 logits of the best are computed exactly. That changes only what the drafter proposes.
+
+**On the engine.** Qwen4-35B Q6_K on the 3080 alone, `--lookahead=7 --hc-q8=1 --adapt-swaps=46 --adapt-every=1
+--vram-reserve-mib=544`, two starts of two rounds each. A window of 8 took 25.6-25.9 ms to check instead of 29.1-29.8,
+and a draft 0.41 ms instead of 0.64:
+
+| tok/s | Before (just before 8d7f532f4) | Now |
+| --- | ---: | ---: |
+| Explanation (`conv`) | 112-122 | 124-133 |
+| JSON list (`struct`) | 207-216 | 243-256 |
+
+Windows of 1 to 3 tokens took as long to check as before: there the weights' bytes are the limit. A chat gains from
+the cheaper drafts.
+
+Mistral 5 Nano on both cards at its default lookahead: no change (77-80 tok/s for `conv`, 148-150 for `struct`), as its
+windows are narrow. With `--lookahead=7`, two starts each, `struct` went from 120 to 126-127 tok/s and `conv` stayed at
+62-63.
+
+**The same answers.** With every expert on the GPU, `npm run parity --exact` finds all logits identical to the
+old engine's (`gpu`, `noise`, `pair`; 96 tokens). The setups with experts on the CPU differ from start to start, with the
+old engine too, so they show nothing either way; one start of the new engine matched the old one's `cpu` bit for bit.
+
+**What did not help.** Copying more weight blocks ahead (4, 6 or 8 steps instead of 2) was slower for whole windows.
+The tensor cores are not faster than the plain kernel for 2 tokens, nor for 512 output rows. The hyper-connection read
+on tensor cores loses below 4 tokens on the 3080 and below 6 on the 3060, because it takes a third launch.
