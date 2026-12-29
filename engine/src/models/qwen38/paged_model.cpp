@@ -5,6 +5,7 @@
 #include "strata/base/gpu/managed_memory.hpp"
 // src/models/qwen38/paged_model.cpp - strata-qwen4: Qwen3.8 on the shared paged engine (paged_model.hpp): its start
 // and its side of the engine's model interface (strata/common/serve/paged_model.hpp).
+#include "strata/models/qwen38/ngram/row_read_ahead.hpp"
 #include "strata/models/qwen38/paged_model.hpp"
 
 #include "strata/base/gpu/device.hpp"
@@ -86,6 +87,8 @@ constexpr double kCpuExpertMs = 0.035;
 constexpr size_t kWindowGraphs = 64;
 /// The largest chunk a prompt is read in with `--prefill auto` or no --prefill: the old engine's auto ceiling.
 constexpr int64_t kPromptCeiling = 8192;
+/// PagedModelFacts::points_while_reading: a chat's prompt asks for up to three, and each takes 118 MB meanwhile.
+constexpr int kPointsInRead = 3;
 
 /// Qwen3.8's side of one of the engine's cards (PagedCard of the same index): its prompt path and verify windows,
 /// which hand their rows to the next card's.  Card 0 runs on the Model's own cache and session and the Conversation's
@@ -263,6 +266,10 @@ public:
         return alone && whole ? tokens : chunk;
     }
     int64_t get_prompt_ceiling() const override { return m_.o.prefill_chunk; }
+    void expect_prompt(const std::vector<int64_t>& ids, int64_t from) override {
+        if (rows_ahead_)
+            rows_ahead_->start(ids, from, (int64_t) ids.size() - 1);
+    }
     bool raise_prompt_ceiling(int64_t chunk, std::string& err) override;
     strata::serve::PromptBuffers get_prompt_buffers(const PagedCard& card, int64_t chunk,
                                                     int64_t tokens) const override;
@@ -343,11 +350,7 @@ private:
     Part& get_card_part(const PagedParts& parts, size_t k) const { return get_part(*parts[lent_.size() + k]); }
     Part& get_lead(const PagedParts& parts) const { return get_card_part(parts, 0); }
     /// One card's part of the state a restore point keeps, taken while the other cards may be at other positions.
-    struct PartState {
-        int64_t at = -1;                ///< the tokens the card had read when it was taken
-        std::vector<uint8_t> unpaged;   ///< what conversation_unpaged_save copies
-        std::vector<uint8_t> gdn;       ///< the card's GDN rows
-    };
+    using PartState = strata::core::RunningStateCopy;
     /// Saved states of the cards' parts; null where a part's live state is to be read.
     using PartStates = std::vector<const PartState*>;
     /// Copies card part `p`'s share of the state to `out`. Synchronizes its device.
@@ -357,8 +360,9 @@ private:
     bool save_running_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err,
                             const PartStates* saved = nullptr) const;
     /// Does keep_restore_point, taking the parts' states from `saved` where it has them.
+    /// `whole`: `saved` holds the state of the one card that runs all layers, which the point may take over.
     bool keep_restore_point_from(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
-                                 bool shared, const PartStates* saved, std::string& err);
+                                 bool shared, const PartStates* saved, std::string& err, PartState* whole = nullptr);
     /// Keeps a restore point at `tokens` after a layer split's stopped read: the earlier cards' parts from the
     /// oldest entry of their `ahead` queues (none kept unless each is at `tokens`), the last card's live.
     void keep_read_by_all(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
@@ -434,6 +438,7 @@ private:
     const strata::core::RamExperts& ram_;
     const strata::core::ExpertFiles& files_;   ///< the experts on the SSD, which the RAM's pool reads through
     ConversationDrafter* const drafter_;
+    std::unique_ptr<strata::ngram::RowReadAhead> rows_ahead_;   ///< null for a model without an n-gram table
     /// Where the drafter finds its experts in the pool, given again to each load (switch_drafter)
     const strata::core::MtpDrafter::PoolExperts* const pool_experts_;
     const uint64_t drafter_bytes_;   ///< the drafter's own GPU memory (its dense weights, K/V table and buffers)
@@ -649,7 +654,7 @@ int run_paged_engine(int argc, char** argv) {
     if (!settings.expert_skip_hack)
         set_expert_skip_default(m, std::max(o.expert_cache, 0), kProgram.c_str());
     m.set_prompt_pinned_share();
-    m.arm_prompt_cpu_share();
+    m.arm_prompt_cpu_share(cards[lent.size()].link.to_gbps);
     ConversationDrafter drafter;
     SplitDrive split;
     // The lane borrows the verifiers, split drive and expert sources until its thread stops.
@@ -721,6 +726,11 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     if (o.prompt_cache > 0)
         facts.checkpoints = {o.turn_token, o.tail_role_token, o.prompt_cache_root, o.prompt_cache_every};
     facts.keeps_read_start = cards_.size() == 1 && o.prompt_cache > 0;
+    facts.points_while_reading = conv.sp.copies_points() && o.prompt_cache > 0 ? kPointsInRead : 0;
+    if (m.ss.ple.table != nullptr && strata::settings().is_on("ple-read-ahead", true)) {
+        rows_ahead_ = std::make_unique<strata::ngram::RowReadAhead>(m.ple_table, m.ss.ple.consts);
+        conv.sp.wait_for_rows = [this](int64_t upto) { rows_ahead_->wait(upto); };
+    }
     facts.drafter_label = "MTP";
     facts.plans_drafts = true;
     if (!o.native_shards.empty())
@@ -1259,13 +1269,10 @@ void PagedQwen::start_request(int session, const strata::serve::RequestStart& r)
 // size first, then the PLE history of the card that owns layer 1, its size first.
 // Image rotary coordinates, when present, follow the history.
 bool PagedQwen::save_part_state(const Part& p, int64_t at, PartState& out, std::string& err) const {
-    strata::core::ConversationStateSizes sizes;
-    if (!strata::core::conversation_state_sizes(m_.g, sizes, err))
-        return false;
     const strata::core::OnDevice on(p.dev);
     out.at = at;
-    out.gdn.resize((size_t) p.ss.gdn_alloc * (sizes.gdn / (size_t) m_.g.n_gdn_layers()));
-    if (!strata::core::conversation_unpaged_save(p.ss, m_.g, out.unpaged, err))
+    if (!strata::core::resize_running_copy(p.ss, m_.g, out, err) ||
+        !strata::core::conversation_unpaged_save(p.ss, m_.g, out.unpaged, err))
         return false;
     if (!strata::core::gpu_copy(out.gdn.data(), p.ss.gdn_state, out.gdn.size())) {
         err = "the card's recurrent state could not be copied";
@@ -1467,7 +1474,7 @@ bool PagedQwen::keep_restore_point(const PagedParts& parts, const std::vector<in
 }
 
 bool PagedQwen::keep_restore_point_from(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
-                                        bool shared, const PartStates* saved, std::string& err) {
+                                        bool shared, const PartStates* saved, std::string& err, PartState* whole) {
     Part& lead = get_lead(parts);
     if (!lead.checkpoint_enabled)
         return true;
@@ -1482,8 +1489,10 @@ bool PagedQwen::keep_restore_point_from(const PagedParts& parts, const std::vect
     strata::core::append_state_u64(captured.state, tokens > 1 ? (uint64_t) ids[(size_t) tokens - 2] : UINT64_MAX);
     strata::core::append_state_u64(captured.state, (uint64_t) ids[(size_t) tokens - 1]);
     std::vector<uint8_t> state;
+    if (whole != nullptr)
+        captured.recurrent = std::move(whole->gdn);
     if (!wait_state(err) || !save_running_state(parts, state, err, saved) ||
-        !copy_recurrent_state(captured.recurrent, parts, false, err, saved))
+        (whole == nullptr && !copy_recurrent_state(captured.recurrent, parts, false, err, saved)))
         return false;
     captured.state.insert(captured.state.end(), state.begin(), state.end());
     const auto pick_victim = [this](const std::vector<strata::core::MarkUse>& u) {
@@ -1533,8 +1542,11 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
                     turn = i;
                     break;
                 }
+        size_t next_point = 0;
         for (int64_t pos = from; pos < from + n;) {
-            const int64_t end = pos < turn ? turn : from + n;
+            int64_t end = pos < turn ? turn : from + n;
+            if (next_point < control.points.size())
+                end = std::min(end, control.points[next_point].pos);
             const int count = (int) std::min<int64_t>(prompt_rows_, end - pos);
             std::vector<strata::spec::StepRow> rows;
             std::vector<int32_t> picks((size_t) count);
@@ -1553,6 +1565,9 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
             if (!on_chunk(pos, count, err))
                 return false;
             pos += count;
+            if (next_point < control.points.size() && control.points[next_point].pos == pos &&
+                !keep_restore_point(parts, ids, pos, control.points[next_point++].shared, err))
+                return false;
         }
         return true;
     }
@@ -1595,10 +1610,21 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     conv_.sp.should_stop = control.should_stop;
     // A read stopped inside a chunk has overwritten the running state: what it was at `from` becomes a restore point.
     std::optional<PartState> start;
-    if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_lead(parts).checkpoint_enabled &&
-        !save_part_state(get_lead(parts), from, start.emplace(), err))
-        return false;
-    const bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
+    if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_lead(parts).checkpoint_enabled) {
+        start.emplace().at = from;
+        if (conv_.sp.copies_points())   // (beside the read)
+            conv_.sp.start = &*start;
+        else if (!save_part_state(get_lead(parts), from, *start, err))
+            return false;
+    }
+    std::vector<PartState> points(control.points.size());   // (facts.points_while_reading: one card has all layers)
+    for (size_t i = 0; i < points.size(); ++i) {
+        points[i].at = control.points[i].pos;
+        conv_.sp.points.push_back(&points[i]);
+    }
+    bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
+    conv_.sp.points.clear();
+    conv_.sp.start = nullptr;
     last.on_progress = nullptr;
     conv_.sp.should_stop = nullptr;
     last.on_chunk = nullptr;
@@ -1607,12 +1633,23 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     if (!ok && !(refused && n <= conv_.sp.chunk()))   // (else a layer may have run past the last on_chunk)
         took = -1;
     const PartStates at_start{start ? &*start : nullptr};
-    if (std::string why; !ok && !refused && start && err == "cancelled" &&
-                         !keep_restore_point_from(parts, ids, from, false, &at_start, why))
+    if (std::string why; !ok && !refused && start && start->at >= 0 && err == "cancelled" &&
+                         !keep_restore_point_from(parts, ids, from, false, &at_start, why, &*start))
         std::fprintf(stderr, "warning: strata: the stopped prompt's restore point at token %lld was not kept: %s\n",
                      (long long) from, why.c_str());
     if (!ok && keep_on_stop && refused && read_by_all > from)
         keep_read_by_all(parts, ids, read_by_all, ahead);
+    // (a read refused after its last chunk has gone past the points too, and its tokens stay)
+    std::string why;
+    for (size_t i = 0; (ok || (refused && took == n)) && i < points.size(); ++i) {
+        const PartStates state{&points[i]};
+        if (points[i].at < 0 || keep_restore_point_from(parts, ids, points[i].at, control.points[i].shared, &state, why,
+                                                        &points[i]))
+            continue;
+        if (ok)
+            err = why;
+        return false;
+    }
     return ok;
 }
 
@@ -1924,6 +1961,8 @@ bool PagedQwen::lay_out_prompt(const PagedCard& card, int64_t chunk, uint8_t* de
 }
 
 void PagedQwen::end_request() {
+    if (rows_ahead_)   // (a prompt given up)
+        rows_ahead_->stop();
     if (conv_.ver.early_used + conv_.ver.early_dropped > 0)
         std::fprintf(stderr, "strata-qwen4: early launch: %lld windows so far opened at their step, %lld undone\n",
                      (long long) conv_.ver.early_used, (long long) conv_.ver.early_dropped);

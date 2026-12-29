@@ -378,8 +378,15 @@ public:
         std::function<void(int64_t)> on_progress;
         /// The restore points after `from` and before `from + n` that the model keeps as it goes past them, as
         /// keep_restore_point would, in rising order: at most PagedModelFacts::points_while_reading.
+        /// A read that fails or is given up may have kept none.
         std::vector<strata::core::MarkAt> points;
     };
+    /// Tells the model that the engine will read `ids` from position `from` on (all but the last token) as soon as it
+    /// has made room for them, so that it may fetch meanwhile what the read needs from the SSD.  The read may not come.
+    virtual void expect_prompt(const std::vector<int64_t>& ids, int64_t from) {
+        (void) ids;
+        (void) from;
+    }
     /// Reads `ids[from, from + n)` into the conversation of `parts`, asking `control` on the way; the drafter reads it
     /// too when `drafting`.  `took` gets the tokens read: fewer than `n` after a yield, when the engine runs other
     /// conversations' decode steps before it reads on; -1 after a failure that left the state past the chunks

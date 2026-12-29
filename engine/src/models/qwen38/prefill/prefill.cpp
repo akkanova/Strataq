@@ -92,7 +92,9 @@ inline bool pf_peer_cpu() {
 // STRATA_PREFILL_CPU_SHARE_MAX (default 3072, at least 1024): with the share on, chunks below it are staged after their
 // routing - so they can hand the CPU its share - instead of streaming every expert the cards do not hold.  The share pays
 // on chunks up to ~3K tokens, where few tokens route to many of the streamed experts; 1024 keeps the old limit.
-int64_t g_share_limit_arch = 0;   // AMD-Q: the default limit of a gfx12 card (share_rules::gfx12_share_limit), set by arm_cpu_share
+// the default limit where it is not default_share_limit: a gfx12 card's (share_rules::gfx12_share_limit), or few
+// experts a layer on a fast link (few_experts_share_limit); set by arm_cpu_share
+int64_t g_share_limit_arch = 0;
 inline int64_t cpu_share_max() {
     static const int64_t v = std::max<int64_t>(
         kStreamAllMinDefault, strata::settings().i64_or("prefill-cpu-share-max", 3072));
@@ -1473,7 +1475,9 @@ uint64_t Prefill::bytes_needed_no_ring(const core::ModelGeometry& g, const core:
 
 void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
 void Prefill::set_host_link(double to_gbps) { host_link_gbps_ = to_gbps; }
-void Prefill::arm_cpu_share(bool applies, bool by_default) {
+void Prefill::arm_cpu_share(bool applies, bool by_default, int64_t limit) {
+    if (limit > 0)
+        g_share_limit_arch = limit;
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (applies && by_default && cpu_share_explicit() == -2.0 && !g_share_default) {
         g_share_default = true;

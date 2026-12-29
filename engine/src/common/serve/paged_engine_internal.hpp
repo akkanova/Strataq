@@ -38,6 +38,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -178,6 +179,8 @@ struct Paused {
     uint64_t used = 0;                ///< Held::used
     uint64_t bytes = 0;               ///< its pages' bytes
     std::string file;                 ///< on the SSD: its pause file (get_pause_file); empty: in the RAM's pool
+    /// The end of the file's writing, on a thread: why it failed, or empty.  Not valid for a file of an earlier start.
+    std::shared_future<std::string> written;
 
     /// Gets the name the app has for it.
     std::string get_id() const { return "parked" + std::to_string(serial); }
@@ -474,6 +477,8 @@ private:
     /// Deletes the unusable pause files, the oldest first, then forgets the lowest-priority paused conversations, while
     /// the SSD holds more than --ssd-pause-mib of them.
     void trim_ssd();
+    /// Forgets the paused conversations whose file could not be written; `wait`: once all are written.
+    void forget_unwritten(bool wait);
     /// Gives back a paused conversation's pages in RAM, or deletes its files.
     void drop_pages(const Paused& p);
     /// Gets the bytes of the paused conversations in RAM (`in_ram`) or on the SSD.
@@ -489,10 +494,11 @@ private:
     std::vector<strata::core::PauseSection> get_gpu_sections(const Held& h) const;
     /// Gets where the pages of the conversation paused in the RAM's pool as `serial` are, per card at the layer cut.
     std::vector<strata::core::PauseSection> get_ram_sections(uint64_t serial) const;
-    /// Writes the paused conversation at its saved layer cut, with one section per card that runs layers.
+    /// Writes the paused conversation at its saved layer cut, with one section per card that runs layers. Its pages are
+    /// in the file when it returns; a thread writes the rest (Paused::written) and takes over the model's state.
     /// Returns false with `err` when fingerprinting or writing fails.
-    bool save_pause_file(const Paused& p, const std::string& path,
-                         const std::vector<strata::core::PauseSection>& sections, std::string& err);
+    bool start_pause_file(Paused& p, const std::string& path,
+                          const std::vector<strata::core::PauseSection>& sections, std::string& err);
     /// Gets the paused conversation that goes first, the lowest priority then the least recently used, among those in
     /// RAM (`in_ram`) or on the SSD; paused_.end() when there is none.
     std::vector<Paused>::iterator find_lowest(bool in_ram);

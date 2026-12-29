@@ -299,9 +299,9 @@ struct HandWorker {
     std::deque<std::packaged_task<bool()>> jobs;
     bool stop = false;
     std::thread th;
-    HandWorker() {
-        th = std::thread([this] {
-            strata::platform::name_this_thread("strata-hand");
+    explicit HandWorker(const char* name = "strata-hand") {
+        th = std::thread([this, name] {
+            strata::platform::name_this_thread(name);
             strata::aux_cpus::pin_current_thread();
             for (;;) {
                 std::packaged_task<bool()> job;
@@ -333,6 +333,37 @@ struct HandWorker {
         cv.notify_one();
         if (th.joinable()) th.join();
     }
+};
+/// Copies pieces of device memory into (pageable) vectors while the caller goes on queueing work for the GPU: a piece
+/// goes into a page-locked slot on the caller's stream, and a thread takes it from there.  For one device.
+class StateCopier {
+public:
+    explicit StateCopier(int device) : device_(device) {}
+    StateCopier(const StateCopier&) = delete;
+    StateCopier& operator=(const StateCopier&) = delete;
+    ~StateCopier();
+    /// Runs `size` on a thread of its own; it gives the vectors of the copies that follow their size.
+    void prepare(std::function<bool()> size) { sizing_.push_back(std::async(std::launch::async, std::move(size))); }
+    /// Queues a copy of `bytes` at `from`, as they are when `stream` gets there, to `offset` in `to`. False when the
+    /// GPU or an earlier copy failed.
+    bool copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream);
+    /// Waits until every copy has arrived; false when one failed. The vectors must live until then.
+    bool finish();
+
+private:
+    struct Slot {
+        uint8_t* memory = nullptr;
+        size_t bytes = 0;
+        cudaEvent_t filled = nullptr;
+        std::future<bool> emptied;   ///< valid while the slot holds a copy that is on its way
+    };
+    bool take_sizes();
+
+    int device_;
+    std::array<Slot, 6> slots_;
+    size_t next_ = 0;
+    std::vector<std::future<bool>> sizing_;
+    HandWorker worker_{"strata-state"};   // (last: it ends before what its jobs use)
 };
 inline constexpr int64_t XN_PAD = 64;
 // S (opt-in STRATA_HCD_EXACT=1, on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the HC down projection by a WMMA kernel with
@@ -906,13 +937,41 @@ struct Prefill::Impl {
         std::function<void(const char*, int64_t)> pf_step;
     };
 
+    /// A place in a chunk where a restore point takes a copy of a part of the running state: after the chunk's first
+    /// `rows` rows, to `offset` in `to`.
+    struct PointCopy {
+        int64_t rows = 0;
+        std::vector<uint8_t>* to = nullptr;
+        size_t offset = 0;
+    };
+    /// One part's copies in a chunk, in the order of their rows (none, mostly).
+    using PointCopies = std::vector<PointCopy>;
+    std::unique_ptr<StateCopier> state_copier;   // (made for the first restore point inside a chunk)
+    /// A piece of device memory: where, and its bytes.
+    using StateRegion = std::pair<const void*, size_t>;
+    /// Runs `advance(first, count)`, which moves the running state in `state` past that many of the chunk's rows, over
+    /// all `T` rows, in spans that end at `copies`, and there copies `state`'s regions, one after the other.
+    bool advance_with_copies(int64_t T, const PointCopies& copies, const std::vector<StateRegion>& state,
+                             const std::function<bool(int64_t first, int64_t count)>& advance, std::string& err);
+
+    /// Queues one of those copies.
+    bool copy_state_to(const PointCopy& copy, const std::vector<StateRegion>& state);
+    /// Gets a QSA layer's indexer state: its tail, dead key and block position.
+    static std::vector<StateRegion> get_indexer_state(const core::QsaState& st, const strata::kernels::QsaShapes& s) {
+        const size_t key_bytes = (size_t) s.idx_dim * sizeof(float);
+        return {{st.idx_tail, (size_t) (s.idx_block - 1) * key_bytes}, {st.idx_dead, key_bytes},
+                {st.idx_block_pos, sizeof(int32_t)}};
+    }
     bool run_ple_block(const strata::kernels::PleWeights& pw, float* ple_hist, void* ple_scratch, int64_t T,
-                       bool ple_batch, PfTimer& pt, double& ms_ple, std::string& err);
+                       bool ple_batch, const PointCopies& copies, PfTimer& pt, double& ms_ple, std::string& err);
     bool run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,
                      const HcReadOpts& opts, PfTimer& pt, std::string& err);
-    bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y, PfTimer& pt, std::string& err);
+    bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y,
+                       const PointCopies& copies, PfTimer& pt, std::string& err);
+    /// `tails`: where the indexer's tail, dead key and block position go, one after the other.
     bool run_qsa_layer(const core::LayerView& v, const core::QsaState& st, const strata::kernels::QsaShapes& s,
-                       int64_t layer, int64_t p0, int64_t T, const QsaStageOpts& opts, PfTimer& pt, std::string& err);
+                       int64_t layer, int64_t p0, int64_t T, const QsaStageOpts& opts, const PointCopies& tails,
+                       PfTimer& pt, std::string& err);
     bool run_shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                            const core::WeightRef* wsu, const core::WeightRef* wsd, int64_t T, std::string& err);
 };

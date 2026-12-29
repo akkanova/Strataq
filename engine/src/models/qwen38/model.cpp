@@ -2300,7 +2300,7 @@ bool Model::is_cpu_share_default_ok() {
     return false;
 }
 
-void Model::arm_prompt_cpu_share() {
+void Model::arm_prompt_cpu_share(double link_gbps) {
 #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     constexpr bool cuda = false;
 #else
@@ -2312,7 +2312,8 @@ void Model::arm_prompt_cpu_share() {
                                                            strata::settings().is_on("split-cpu-share", true), cuda) &&
         !o.no_pool &&
         strata::prefill::share_rules::default_share_has_work(xcache.resident(), (int64_t) (g.n_layers * g.n_expert)) &&
-        is_cpu_share_default_ok());   // H11
+        is_cpu_share_default_ok(),   // H11
+        cuda && !multi_gpu ? strata::prefill::share_rules::few_experts_share_limit(g.n_expert, link_gbps) : 0);
 }
 
 void Model::use_expert_source(strata::core::ExpertSource& source) { srcp = drive.d.src = &source; }
