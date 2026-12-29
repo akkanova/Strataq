@@ -244,6 +244,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     # the memory manager's RAM tier (docs/MEMORY_MANAGER_PLAN.md M5): on host memory, through the runtime's copies;
     # the conversations' block tables on a GPU
     foreach(_t common/state/pool_copy common/state/pause_file common/experts/ram_experts common/experts/expert_files
+               common/experts/expert_pages
                common/state/conversation_block_tables)
       get_filename_component(_n ${_t} NAME)
       add_executable(${_n}_test src/${_t}_test.cpp)

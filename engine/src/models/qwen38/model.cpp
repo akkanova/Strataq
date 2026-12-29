@@ -200,12 +200,7 @@ int Model::apply_options(LoadState& ls) {
     // enumerates the cards in a fixed order no HIP_VISIBLE_DEVICES list can change (it only filters), so with a
     // slower card first a run could only put the model on it (RX 6600 before RX 6800).  0 (unset) is upstream's
     // behavior; the helper caches and the peer tier follow it, a layer split still assumes device 0 (see below).
-    primary_device = [] {
-        const int n = strata::settings().int_or("primary-device", 0);
-        return n > 0 ? n : 0;
-    }();
-    if (o.main_device >= 0)
-        primary_device = o.main_device;
+    primary_device = get_main_device(o);
     strata::core::set_primary_device(primary_device);
     // parking with --layer-split saves every stage (SavedConversation::stage_images)
     // Layer split (multi-GPU): the later stages run layers [K_i, K_i+1) on their own GPUs (--split-device, default
@@ -1591,7 +1586,7 @@ int Model::open_expert_source(LoadState&) {
                 int igpu_dev = 0;
                 cudaDeviceProp igpu_p{};
                 if (cudaGetDevice(&igpu_dev) == cudaSuccess && cudaGetDeviceProperties(&igpu_p, igpu_dev) == cudaSuccess &&
-                    igpu_p.integrated != 0 && o.adapt_every > 0 && o.adapt_swaps > 0)
+                    igpu_p.integrated != 0 && o.adapt_every != 0 && o.adapt_swaps > 0)
                     std::fprintf(stderr, "strata generate: WARNING: STRATA_IO_PREFETCH=1 with the adaptive tier on an AMD iGPU (%s): "
                                          "GPU resets were seen with this combination under memory pressure (Radeon 780M); "
                                          "--adapt-every 100000 avoided them. Continuing as asked.\n", igpu_p.gcnArchName);

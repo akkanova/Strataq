@@ -501,7 +501,8 @@ private:
     /// --adapt-swaps): into free pages while there are some, else into the pages of the least-routed expert of their
     /// layer when they beat it by --adapt-min-gain routings.  The routing counts then decay by
     /// settings_.popularity_decay per step.  False (ERR printed) when a copy failed.
-    bool adapt_experts();
+    /// `beside_guesses`: nothing waits for the round (PagedModelFacts::adapt_every_beside).
+    bool adapt_experts(bool beside_guesses);
     /// Tells whether the adaptive tier's round after this step waits for the next one's guesses (adapt_while_guessing).
     bool can_adapt_later() const;
     /// Runs or, with PagedModelFacts::adapts_beside_guessing, starts the round that decode_step left for the next step,
@@ -511,7 +512,7 @@ private:
     /// when it or an earlier one failed.
     bool finish_adapting(std::string& err);
     /// Runs the round left for the next step.
-    void adapt_late();
+    void adapt_late(bool beside_guesses);
     /// Gets the swaps a round would make between the experts without a slot in `slots` (per layer * n_expert + expert)
     /// and those with one, by the model's facts: choose_expert_swaps or, at most `most`, choose_swaps_across_layers.
     std::vector<strata::core::ExpertSwap> choose_swaps(
@@ -545,6 +546,9 @@ private:
     /// entering the tables at land_moves.  (A batch for each card would wait for the other's: the copies back take RAM
     /// pages that the copies in read.)  False (ERR printed) when a copy failed.
     bool land_claims(const Claims& claims);
+    /// With the setting check-lent-experts: counts the experts that more than one card's pool holds or has pages for,
+    /// at each publication.
+    void check_lent_experts();
     /// Tells whether a GPU's pool holds an expert or has pages for it, also when no residency table has it yet.
     bool is_claimed(int64_t layer, int32_t expert) const;
     /// Puts the experts whose queued copies (land_claims) have ended into `card`'s residency table: those of every
@@ -558,9 +562,9 @@ private:
     /// Waits for the move streams' copies while any may read the RAM's pool (RamExperts::set_before_reuse); called
     /// from any thread that changes the RAM's pool.
     void wait_ram_readers();
-    /// Loads a batch of the start-up fill (fill_round), or with `waits` waits until pages open to its experts.  The
-    /// serve loop runs it between requests, and decode_step after each step (without waiting: that stopped answers for
-    /// 1.4 s after each prompt), while the fill runs.  False on a load or residency upload failure (reported on stderr).
+    /// Loads a batch of the start-up fill (fill_round), or with `waits` waits until pages open to its experts, which
+    /// can take over a second.  While the fill runs, the serve loop calls it between requests, and decode_step after
+    /// each step, without waiting.  False on a load or residency upload failure (reported on stderr).
     bool fill_experts(bool waits);
     /// Runs fill batches until no more experts can load immediately.  read_prompt uses it before non-final chunks
     /// to avoid repeated SSD reads, while one-chunk prompts can start immediately.  Ends early when `should_stop`.
@@ -642,7 +646,7 @@ private:
     void publish_report_if_old();
     /// Gets the answer to `memory` or `context` from what was published last; also on the status thread.
     std::optional<Json> answer_from_published(const Command& query) const;
-    /// Gets each card's get_card_mib, comma-separated in the cards' order; with `asked`, a card's --gpu-mib instead
+    /// Gets each card's get_card_mib, comma-separated in listed_order_; with `asked`, a card's --gpu-mib instead
     /// where it was given (at the start or by a change): gpu-mib's value.
     std::string get_gpu_mib(bool asked) const;
     /// Gets the MiB of `card`'s pool and the dense weights it holds besides now: its entry of gpu_mib_actual.
@@ -667,6 +671,8 @@ private:
     PagedModel& model_;
     const PagedModelFacts& facts_;   ///< model_.facts
     PagedCards& cards_;
+    /// the cards' indexes in the order of --gpu-mib and the memory report (get_listed_order)
+    std::vector<size_t> listed_order_;
     strata::core::RamExperts& ram_;
     PagedSettings settings_;
     strata::serve::Protocol& protocol_ = strata::serve::get_protocol();
@@ -771,6 +777,9 @@ private:
     /// rows, and the experts they routed to, each counted once a step (docs/ENGINE_NOTES.md, rows per step)
     int64_t routed_steps_ = 0, routed_rows_ = 0, routed_experts_ = 0;
     std::vector<int64_t> routed_held_;   ///< per card, those of the experts that its pool held
+    /// check_lent_experts': its calls, the experts it found on two cards in all, and the most at once
+    int64_t lent_checks_ = 0, held_twice_ = 0, most_held_twice_ = 0;
+    const bool checks_lent_experts_ = strata::settings().is_on("check-lent-experts", false);
     /// Totals since the engine started, which the status line reports (add_totals reads them on its thread).
     /// Counters are individually atomic; a sample can straddle a step's updates.
     struct LiveTotals {

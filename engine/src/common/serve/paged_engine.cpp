@@ -115,8 +115,18 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
             }
             copy_back_ms_ += get_ms_since(t0);
         };
+        hooks.is_elsewhere = [this, &c = card](strata::core::ExpertKey key) {
+            return !holder_.empty() && std::any_of(cards_.begin(), cards_.end(), [&](const PagedCard& other) {
+                return &other != &c && other.experts.pool().find_expert(key) != strata::core::no_page;
+            });
+        };
         card.experts.set_hooks(std::move(hooks));
     }
+    std::vector<int> devices;
+    for (const PagedCard& card : cards_)
+        devices.push_back(card.dev);
+    listed_order_ = strata::core::get_listed_order(
+        devices, std::any_of(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.lb == c.le; }));
     move_streams_.assign(cards_.size(), nullptr);
     routed_held_.assign(cards_.size(), 0);
     ram_.set_before_reuse([this] { wait_ram_readers(); });
@@ -129,6 +139,7 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
 }
 
 PagedEngine::~PagedEngine() {
+    adapt_thread_.wait();   // (it uses all that follows)
     (void) wait_model_state();
     for (const PagedCard& card : cards_)
         if (void* const stream = move_streams_[card.index]) {
@@ -787,6 +798,9 @@ bool PagedEngine::decode_step() {
             swapped_ = copied_back_ = 0;
             adapt_ms_ = copy_back_ms_ = 0;
         }
+        if (lent_checks_ > 0)
+            say("experts in two GPUs' pools at once: %lld at most, %.2f on average over %lld publications so far\n",
+                (long long) most_held_twice_, (double) held_twice_ / (double) lent_checks_, (long long) lent_checks_);
         model_.report_hops();
         if (std::strcmp(d.finish, "nonfinite") == 0) {   // #879: its state may carry the poison: start over next time
             say("error: non-finite logits (#879) at position %lld: the conversation's next request reads its prompt from "
@@ -800,7 +814,9 @@ bool PagedEngine::decode_step() {
         return false;
     adapt_due_ = can_adapt_later();
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
-        [&] { return (adapt_due_ || adapt_experts()) && (!filling_since_ || fill_experts(false)) && admit_claims(); });
+        [&] {
+            return (adapt_due_ || adapt_experts(false)) && (!filling_since_ || fill_experts(false)) && admit_claims();
+        });
     if (settings_.step_profile)
         say("step-profile rows=%d draft=%.3f verify=%.3f commit=%.3f pages=%.3f total=%.3f ms\n",
             step_rows_, draft_ms_, verify_ms_, commit_ms_, pages_ms_, get_ms_since(started));

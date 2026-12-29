@@ -18,6 +18,17 @@
 
 namespace strata::qwen38 {
 
+/// The slots of the experts that each GPU computes in the next window (layer * n_expert + expert).
+struct ExpertShares {
+    std::vector<int32_t> main;                 ///< the GPU that runs the layers: its slot, kOnHelper or kNotResident
+    std::vector<std::vector<int32_t>> lent;    ///< per lender: those it computes, else kNotResident
+};
+
+/// Shares the experts out by where the pools hold them, each to one GPU: the one that runs the layers when it holds the
+/// expert, else the first lender that does.  `own` are the slots in the pool of the GPU that runs the layers
+/// (the trunk's experts first), `lent` those in each lender's (empty: none).
+ExpertShares share_experts(const std::vector<int32_t>& own, const std::vector<const std::vector<int32_t>*>& lent);
+
 class LentWindow {
 public:
     LentWindow() = default;

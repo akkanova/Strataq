@@ -210,10 +210,9 @@ struct Options {
     double pcie_probe_gbps = 0.0;    ///< the start-up probe's reading (for PcieAuto)
     std::string pcie_mode = "auto";   ///< auto | dma | kernel | direct
     /// Plan v0.3 P6: every `adapt_every` rounds, swap up to `adapt_swaps` of the most-routed missing experts into
-    /// the VRAM tier in place of the least-routed resident ones (decayed counts).  0 = static residency; -1 = the
-    /// program chooses (strata-qwen4's choose_adaption).
+    /// the VRAM tier in place of the least-routed resident ones (decayed counts).  0 = static residency; -1 = every
+    /// round beside the drafter's guesses, which nothing waits for, else every fourth.
     int adapt_every = -1;
-    bool adapts_beside_drafts = false;   ///< choose_adaption's: experts move while the drafter guesses
     /// the usage counts are multiplied by this after each adaptation (--adapt-decay); strata-qwen4 reads it as a factor
     /// per 4 decode steps (PagedSettings::popularity_decay)
     float adapt_decay = 0.7f;
@@ -305,7 +304,10 @@ int count_listed_gpus();
 bool is_launch_blocking();
 /// Opens the GPU's hardware queues in a fixed order on RDNA4 (see options.cpp); nothing elsewhere.  Call on the main
 /// thread before any other thread exists.
-void prime_gpu_queues();
+/// `device`: the GPU that runs the model (get_main_device).
+void prime_gpu_queues(int device);
+/// Gets the GPU that runs the model, or its first layers: the one the program chose, else STRATA_PRIMARY_DEVICE's.
+int get_main_device(const Options& o);
 /// Prints the command line's help (every option of `strata` for a Qwen3.8 model) to stderr.
 void print_usage();
 using strata::serve::parse_i64_list;

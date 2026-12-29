@@ -19,6 +19,19 @@ namespace {
 constexpr int64_t kExpertsAtOnce = 6;
 }  // namespace
 
+ExpertShares share_experts(const std::vector<int32_t>& own, const std::vector<const std::vector<int32_t>*>& lent) {
+    ExpertShares shares{own, {}};
+    for (const std::vector<int32_t>* slots : lent) {
+        std::vector<int32_t>& computed = shares.lent.emplace_back(slots->size(), strata::core::kNotResident);
+        for (size_t i = 0; i < slots->size(); ++i)
+            if ((*slots)[i] != strata::core::kNotResident && shares.main[i] == strata::core::kNotResident) {
+                computed[i] = (*slots)[i];
+                shares.main[i] = strata::kernels::kOnHelper;
+            }
+    }
+    return shares;
+}
+
 LentWindow::~LentWindow() {
     const strata::core::OnDevice on(device_);
     if (stream_)

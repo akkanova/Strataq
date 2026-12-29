@@ -70,6 +70,8 @@
      "Forces the AVX2 IQ3_S grid gather on (1) or off (0); unset lets the CPU check decide."},
     {"kq-split", Switch, Shared, Experimental,
      "Uses the decode-once multi-column kernels for K-quant and Q8_0 formats on the GPU; off by default."},
+    {"check-lent-experts", Switch, Shared, Debug,
+     "Counts the experts that two GPUs' pools hold at once and those that both compute; says so after each answer."},
     {"lane-timeline", Text, Shared, Debug,
      "Appends one line per CPU-expert lane request to the file named by the value: when each step of it started "
      "and ended, per pool thread. Off by default."},

@@ -91,6 +91,9 @@ public:
     void set_pool(PoolMultiFn pool, void* user) { pool_ = pool, pool_user_ = user; }
     /// The GPUs that compute experts for the windows beside this one (lent_window.hpp); before init.
     void set_lenders(std::vector<strata::qwen38::LentWindow*> lenders) { lenders_ = std::move(lenders); }
+    /// With lenders: the routed entries of the windows so far, and those that both this GPU and a lender computed,
+    /// which must be none (an expert counts once).
+    std::atomic<int64_t> computed_entries{0}, computed_twice{0};
     /// Whether the GPU plans each layer's experts itself (the default): those its pages hold and its share of the
     /// others (set_ram_share), leaving the rest to the lane; or the pool plans the GPU's share (GpuPlanSink): what the
     /// peer and helper GPUs and Foresight need.  Between windows (each plan has its own graphs).

@@ -536,10 +536,14 @@ void Verifier::serve_request(const strata::models::LaneRequest& req, strata::mod
         if (!gpu_plan_) r.gpu = nullptr;   // (the pool plans the GPU's share itself)
         if (r.gpu != nullptr && !lenders_.empty()) {
             on_gpus_.assign(r.gpu, r.gpu + r.tokens * r.k);
-            for (size_t i = 0; i < on_gpus_.size(); ++i)
-                on_gpus_[i] |= r.ids[i] >= 0 && r.ids[i] < g_->n_expert &&
-                               std::any_of(lenders_.begin(), lenders_.end(),
-                                           [&](const auto* lender) { return lender->holds(l, r.ids[i]); });
+            computed_entries += (int64_t) on_gpus_.size();
+            for (size_t i = 0; i < on_gpus_.size(); ++i) {
+                const bool is_lent = r.ids[i] >= 0 && r.ids[i] < g_->n_expert &&
+                                     std::any_of(lenders_.begin(), lenders_.end(),
+                                                 [&](const auto* lender) { return lender->holds(l, r.ids[i]); });
+                computed_twice += is_lent && on_gpus_[i];
+                on_gpus_[i] |= is_lent;
+            }
             r.gpu = on_gpus_.data();
         }
         pool_(pool_user_, r, answer);

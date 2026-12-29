@@ -1,10 +1,12 @@
 // src/models/qwen38/lent_window_test.cpp - LentWindow end to end without a model: a window's requests go out through
 // the CPU lane's mailbox, the last GPU computes the experts that it holds (random Q6_K and Q8_0 ones), and the sums the
-// first GPU adds must be bitwise those that it computes from the same experts itself.  Needs two GPUs, as two graphs
-// that wait for each other must not share one; with fewer it checks nothing.
+// first GPU adds must be bitwise those that it computes from the same experts itself.  Some experts are in both GPUs'
+// pools, whose results must be added once.  Needs two GPUs, as two graphs that wait for each other must not share one;
+// with fewer it checks nothing.
 #include "strata/base/gpu/device.hpp"
 #include "strata/common/kernels/cpu/expert_layout.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
+#include "strata/core/expert_cache.hpp"
 #include "strata/models/common/cpu_lane.hpp"
 #include "strata/models/common/kernels/cpu_lane_kernels.hpp"
 #include "strata/models/qwen38/lent_window.hpp"
@@ -135,16 +137,26 @@ int main() {
     check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream");
     std::normal_distribution<float> normal(0.0f, 1.0f);
     std::uniform_int_distribution<int32_t> expert(0, kExperts - 1);
-    int bad = 0, lent_entries = 0;
+    int bad = 0, lent_entries = 0, on_both = 0;
     for (int window = 0; window < 12; ++window) {
         const int rows = window % 3 == 0 ? 1 : window % 3 == 1 ? 3 : kMostRows;
         const int keep = window % 4;   // (the lender's experts change between windows; none in the first)
-        const auto is_lent = [&](int32_t e) { return keep > 0 && e % (keep + 1) == 0; };
-        std::vector<const uint8_t*> at((size_t) (kLayers * kExperts));
-        for (int l = 0; l < kLayers; ++l)
-            for (int e = 0; e < kExperts; ++e)
-                if (is_lent(e))
-                    at[(size_t) (l * kExperts + e)] = there[(size_t) l][(size_t) e];
+        const auto is_in_lender = [&](int32_t e) { return keep > 0 && e % (keep + 1) == 0; };
+        const auto is_in_main = [&](int32_t e) { return e % 5 == window % 5; };
+        const auto is_lent = [&](int32_t e) { return is_in_lender(e) && !is_in_main(e); };
+        std::vector<int32_t> main_pool((size_t) (kLayers * kExperts), strata::core::kNotResident);
+        std::vector<int32_t> lender_pool = main_pool;
+        for (int i = 0; i < kLayers * kExperts; ++i) {
+            if (is_in_main(i % kExperts))
+                main_pool[(size_t) i] = i;
+            if (is_in_lender(i % kExperts))
+                lender_pool[(size_t) i] = i;
+        }
+        const strata::qwen38::ExpertShares shares = strata::qwen38::share_experts(main_pool, {&lender_pool});
+        std::vector<const uint8_t*> at(shares.lent[0].size());
+        for (size_t i = 0; i < at.size(); ++i)
+            if (shares.lent[0][i] != strata::core::kNotResident)
+                at[i] = there[i / kExperts][i % kExperts];
         lane.restart(box_id);
         if (!lent.set_addresses(std::move(at), err) || !lent.launch(rows, err)) {
             std::fprintf(stderr, "%s\n", err.c_str());
@@ -156,28 +168,39 @@ int main() {
             for (int32_t& id : ids) {
                 id = expert(rng);
                 lent_entries += is_lent(id);
+                on_both += is_in_lender(id) && is_in_main(id);
             }
             for (float& v : w)
                 v = std::fabs(normal(rng));
             for (float& v : x)
                 v = normal(rng);
             const float* const d_x = upload(x);
-            float* const out = upload(got);   // (zeros)
+            const auto first = shares.main.begin() + l * kExperts;
+            const std::vector<int32_t> slots(first, first + kExperts);
+            // the first GPU's own part, to which the window adds the lender's
+            const std::vector<float> own = compute(kTypes[l], ids, w, d_x, rows, here[(size_t) l],
+                                                   [&](int32_t e) { return slots[(size_t) e] >= 0; }, stream);
+            float* const out = upload(own);
             uint8_t* const x_q8 = upload(std::vector<uint8_t>((size_t) rows * LaneSlot::get_q8_row_bytes(kDim)));
             strata::kernels::quantize_q8_1_rows(d_x, rows, kDim, x_q8, stream);
             const LaneSlot slot = box.device((uint32_t) l + 1);
-            lane_publish(slot, d_x, kDim, upload(ids), nullptr, upload(w), nullptr, kExperts, rows, kK, kDim, l, 0,
-                         (uint32_t) l + 1, stream, nullptr, nullptr, x_q8);
+            lane_publish(slot, d_x, kDim, upload(ids), nullptr, upload(w), upload(slots), kExperts, rows, kK, kDim, l,
+                         0, (uint32_t) l + 1, stream, nullptr, nullptr, x_q8);
             lane_wait_add(slot, (uint32_t) l + 1, out, kDim, rows, kDim, stream);
             check(cudaStreamSynchronize(stream), "window");
             check(cudaMemcpy(got.data(), out, got.size() * sizeof(float), cudaMemcpyDeviceToHost), "download");
-            const std::vector<float> want = compute(kTypes[l], ids, w, d_x, rows, here[(size_t) l], is_lent, stream);
-            for (size_t i = 0; i < got.size(); ++i)
+            std::vector<float> want = compute(kTypes[l], ids, w, d_x, rows, here[(size_t) l], is_in_main, stream);
+            const std::vector<float> lent_part =
+                compute(kTypes[l], ids, w, d_x, rows, here[(size_t) l], is_lent, stream);
+            for (size_t i = 0; i < got.size(); ++i) {
+                want[i] += lent_part[i];
                 bad += std::memcmp(&got[i], &want[i], sizeof(float)) != 0 && !(got[i] == 0.0f && want[i] == 0.0f);
+            }
         }
     }
     lane.stop();
-    std::printf("lent_window_test: %d lent entries, %d wrong values: %s\n", lent_entries, bad,
-                bad == 0 && lent_entries > 0 ? "ok" : "FAILED");
-    return bad == 0 && lent_entries > 0 ? 0 : 1;
+    const bool ok = bad == 0 && lent_entries > 0 && on_both > 0;
+    std::printf("lent_window_test: %d lent entries, %d of experts on both GPUs, %d wrong values: %s\n", lent_entries,
+                on_both, bad, ok ? "ok" : "FAILED");
+    return ok ? 0 : 1;
 }
