@@ -88,7 +88,12 @@ int main() {
     check(propose_series(table, digits.numbers, 15, out) == 0, "a number that gets longer is not guessed");
     const std::vector<int32_t> prose = digits.read("The quick brown fox jumps over the lazy dog and runs into the woods.");
     check(propose_series(prose, digits.numbers, 15, out) == 0, "no guesses in prose");
-    check(propose_series(digits.read("abcabcabc"), digits.numbers, kLeastSeries - 1, out) == 0, "none without room");
+    check(propose_series(digits.read("abcabcabc"), digits.numbers, 3, out) == 3 && out[2] == 'c' &&
+              propose_series(digits.read("abcabcabc"), digits.numbers, 0, out) == 0, "a small window takes the first");
+    const std::vector<int32_t> list = digits.read("[item 97 is new] [item 98 is new] [item 99 is new] ");
+    check(propose_series(list, digits.numbers, 15, out) == 0, "guesses end before a number that gets longer");
+    const std::vector<int32_t> early = digits.read("[the next item: 97] [the next item: 98] [the next item: 99] ");
+    check(propose_series(early, digits.numbers, 40, out) == 16, "and those before it are made");
     const std::vector<int32_t> repeat = digits.read("abcabcabc");
     check(propose_series(repeat, digits.numbers, 40, out) == 40 && out[0] == 'a' && out[39] == 'a',
           "a plain repeat goes on as far as asked");

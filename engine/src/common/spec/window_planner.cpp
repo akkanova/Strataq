@@ -54,7 +54,7 @@ Window WindowPlanner::begin(int64_t pos, bool first, int room) {
     if (first)
         return w;
     const auto leave_to_drafter = [&] {
-        w.asks_drafter = !cost_aware || policy.should_draft();
+        w.asks_drafter = !cost_aware || policy.choose_drafting();
         return w;
     };
     if (!looks_up() || room <= 0)

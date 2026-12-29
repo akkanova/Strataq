@@ -35,7 +35,10 @@ public:
         while (n < most) {
             const int32_t* const last = end_ - stride_ + n % stride_;   // the field in the last block
             const int ahead = n / stride_ + 1;
-            if (const int digits = guess_digits(last, ahead, most - n, out + n)) {
+            const int digits = guess_digits(last, ahead, most - n, out + n);
+            if (digits < 0)
+                break;
+            if (digits > 0) {
                 n += digits;
                 continue;
             }
@@ -80,7 +83,8 @@ private:
     }
 
     /// Continues a number that is written with a token per digit, from the digit at `last` on; gets how many digits.
-    /// Whole numbers, as a carry changes digits that stayed the same before.
+    /// Whole numbers, as a carry changes digits that stayed the same before.  0: it is no such number, -1: one that gets
+    /// longer or shorter, which moves all that follows.
     int guess_digits(const int32_t* last, int ahead, int most, int32_t* out) const {
         if (!is_digit(*last))
             return 0;
@@ -107,7 +111,7 @@ private:
         }
         const std::string next = get_next(values, ahead);
         if (next.size() != width)
-            return 0;
+            return next.empty() ? 0 : -1;
         const int count = std::min(most, (int) (end - last));
         for (int i = 0; i < count; ++i)
             if ((out[i] = numbers_.find_token(std::string(1, next[(size_t) (last - first + i)]))) < 0)
@@ -153,14 +157,17 @@ int32_t NumberTokens::find_token(const std::string& text) const {
 }
 
 int propose_series(const std::vector<int32_t>& text, const NumberTokens& numbers, int most, int32_t* out) {
-    if (most < kLeastSeries)
+    if (most <= 0)
         return 0;
+    std::vector<int32_t> guesses((size_t) std::max(most, kLeastSeries));   // (a short window takes the first ones)
     for (int stride = 2; stride <= kMostStride && 3 * (size_t) stride <= text.size(); ++stride) {
         const Series series(text, numbers, stride);
         if (!series.has_layout())
             continue;
-        if (const int n = series.guess(most, out); n >= kLeastSeries)
-            return n;
+        if (const int n = series.guess((int) guesses.size(), guesses.data()); n >= kLeastSeries) {
+            std::copy_n(guesses.begin(), std::min(n, most), out);
+            return std::min(n, most);
+        }
     }
     return 0;
 }

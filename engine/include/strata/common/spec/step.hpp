@@ -26,8 +26,8 @@ struct StepSettings {
     int model_lookahead = -1; ///< --mtp-max-t minus one; negative leaves the model draft width uncapped.
     int groups = 1;       ///< The pipeline groups selected from live concurrency; 1 keeps the serial path.
     /// The most rows of a step in which a conversation that decodes alone checks what a lookup found.  Rows that repeat
-    /// earlier text are nearly always kept, so more of them pay than of the drafter's; `rows` holds for all others.
-    int lookup_rows = 0;
+    /// earlier text are nearly always kept, so more of them pay than of the drafter's.  Others keep to their share too.
+    int lookup_rows = DraftPolicy::kMaxT;
 };
 
 /// Gets each of `active` conversations' share of the rows a step has left once each has its one row: as even as
@@ -250,9 +250,10 @@ private:
     std::vector<int> group_turns_;
     int turn_ = 0;   ///< share_guess_rows' turn: which of the highest-priority equals gets the next extra row
     /// The conversation that the last step ran alone, and when that ended: its next step's time counts from there, so
-    /// that it has the engine's work in between.
+    /// that it has the engine's work in between, unless that took longer than a step (a prompt was read).
     const Decoding* last_alone_ = nullptr;
     Clock::time_point last_end_;
+    Clock::duration last_time_{};   ///< of that step
 };
 
 }  // namespace strata::spec

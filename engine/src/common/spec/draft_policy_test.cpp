@@ -35,7 +35,7 @@ double draft_often(DraftPolicy& policy, const Cost& cost, int steps, int most,
     for (int i = 0; i < steps; ++i) {
         DraftPolicy::Chain chain;
         WindowOutcome o;
-        const bool asks = policy.should_draft();
+        const bool asks = policy.choose_drafting();
         bool all_kept = true;
         for (bool go_on = true; asks && go_on && o.drafted < most;) {
             const float p = uniform(random) < 0.33 ? 0.45f : 0.97f;
@@ -131,9 +131,18 @@ void test_lookups() {
     for (int i = 0; i < 30; ++i)
         dear.observe({.source = GuessSource::Series, .rows = 16, .accepted = 15, .step_ms = 400});
     check(dear.choose_lookup(15, GuessSource::Series) < 15, "but not in windows that turn out dear");
-    learn(p, GuessSource::Series, 0, 8, 1, 20);
-    p.change_text();
-    check(p.choose_lookup(15, GuessSource::Series) > 0, "another text gets another chance");
+    for (const int failures : {3, 40}) {
+        DraftPolicy failed;
+        failed.observe({.accepted = 1, .step_ms = 19});   // (a drafter that is hard to beat)
+        learn(failed, GuessSource::Series, 0, 8, 0, failures);
+        check(failed.choose_lookup(15, GuessSource::Series) == 0, "lookups that failed are not checked any more");
+        DraftPolicy later = failed;
+        for (int i = 0; i < 700; ++i)
+            later.observe({.accepted = 1, .step_ms = 19});
+        failed.change_text();
+        check(failed.choose_lookup(15, GuessSource::Series) > 0 && later.choose_lookup(15, GuessSource::Series) > 0,
+              "but tried again in another text, or after a while");
+    }
 }
 
 void test_chains() {

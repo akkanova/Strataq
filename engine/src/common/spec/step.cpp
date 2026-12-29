@@ -90,7 +90,9 @@ bool Step::run(const std::vector<Decoding*>& active, std::string& err) {
     const Decoding* const last_alone = std::exchange(last_alone_, nullptr);
     if (count <= 1) {
         Work work;
-        const auto start = active.size() == 1 && active[0] == last_alone ? last_end_ : Clock::now();
+        const auto now = Clock::now();
+        const bool follows = active.size() == 1 && active[0] == last_alone && now - last_end_ < last_time_;
+        const auto start = follows ? last_end_ : now;
         prepare(active, work);
         auto& g = work.group;
         if (g.rows.empty())
@@ -100,6 +102,7 @@ bool Step::run(const std::vector<Decoding*>& active, std::string& err) {
         if (active.size() == 1 && active[0]->finish == nullptr) {
             last_alone_ = active[0];
             last_end_ = Clock::now();
+            last_time_ = last_end_ - now;
         }
         return true;
     }
@@ -222,7 +225,7 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             if (offered > 0 && n == 0 && d.draft_limits.cool_after_rejection)
                 d.draft_cooling = true;
         }
-        Window window{n + 1};
+        Window window{n + 1, true};   // (nothing is learned from forced tokens)
         if (d.planner && !forced) {
             auto& planner = *d.planner;
             window = planned[i];
@@ -265,7 +268,7 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
 int Step::get_lookup_room(const Decoding& d, int share, bool alone) const {
     if (!d.draft_enabled || !d.planner || !d.planner->looks_up() || settings.lookahead <= 0)
         return 0;
-    const int most = alone ? std::max(settings.lookup_rows - 1, share) : share;
+    const int most = alone ? settings.lookup_rows - 1 : std::min(settings.lookup_rows - 1, share);
     return (int) std::clamp<int64_t>(d.max_new - d.produced - 1, 0, most);
 }
 

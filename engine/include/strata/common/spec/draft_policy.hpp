@@ -83,16 +83,17 @@ public:
     /// Adds the drafter's next guess, whose probability is `p`, to `chain` if it pays; else ends the chain.  It decides
     /// by what is known before the guess is drawn, as leaving out unlikely draws would change the answers.
     bool keep_guess(Chain& chain, float p) const;
-    /// Tells whether the drafter should guess in the next step; called once a step.  Where even its first guess rarely
-    /// pays, it pauses, and tries again after a while.
-    bool should_draft();
+    /// Chooses whether the drafter guesses in the next step; called once a step, as it counts the pause down.  Where even
+    /// the drafter's first guess rarely pays, it pauses, and tries again after a while.
+    bool choose_drafting();
     /// Gets how many of `n` lookup guesses to check instead of asking the drafter; 0: ask it.
     int choose_lookup(int n, GuessSource source, int match = 0) const;
     /// Gets how many of `n` lookup guesses to check after `guesses` of the drafter, all kept with probability `chance`.
     int choose_chain(int guesses, double chance, int n, int match) const;
 
     void observe(const WindowOutcome& o);
-    /// Readies what was learned for another text: the costs stay, the shares of kept guesses count for little.
+    /// Readies what was learned for another text: the costs stay, but the shares of kept guesses count for little, so
+    /// that lookups that failed are tried again, and the drafter does not pause.
     void change_text();
 
     double get_ms_per_token() const;

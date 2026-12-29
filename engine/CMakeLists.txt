@@ -87,7 +87,7 @@ if(NOT STRATA_AMD_COMMUNITY_TUNING)
 endif()
 # The rows one verify / batch window holds (include/strata/common/kernels/window_limits.hpp): 8, the 0.2.7 window, or 16 (four pipelined
 # groups of 16 slots = 64 slots on a four-card split).  A window of up to 8 rows runs the kernels it always ran, whichever is chosen (the wide instantiations are extra code).  "auto" = 16,
-# which what a lookup finds needs (WindowPlanner).  CUDA loads every kernel at start (CUDA_MODULE_LOADING=EAGER), so the
+# as a step checks up to 15 guesses of a lookup (WindowPlanner).  CUDA loads every kernel at start (CUDA_MODULE_LOADING=EAGER), so the
 # wide ones take VRAM there: strata-qwen4 grew by 15 MB.  -DSTRATA_WINDOW_MAX_T=8 builds an engine without them.
 set(STRATA_WINDOW_MAX_T "auto" CACHE STRING "rows of a verify / batch window: 8, 12, 16 or auto (16)")
 set_property(CACHE STRATA_WINDOW_MAX_T PROPERTY STRINGS auto 8 12 16)

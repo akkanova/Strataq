@@ -11,6 +11,7 @@ constexpr double kCostFade = 0.98;      // of a size's weight with each measurem
 constexpr double kOwnCostAfter = 8;     // measurements after which a size's own time counts as much as the line
 constexpr double kRateFade = 0.97;      // of the drafter's tokens and ms with each step
 constexpr double kGuessFade = 0.98, kLookupFade = 0.97;   // of the counted guesses with each window
+constexpr double kForget = 0.99;         // of the same with each step, so that what failed is tried again
 constexpr double kFirstGuessWeight = 6, kFirstLookupWeight = 4;
 constexpr double kMargin = 0.03;        // by which a lookup must beat the drafter
 constexpr double kNewSizeDiscount = 0.8;   // a window larger than all before is tried when it may pay
@@ -87,7 +88,7 @@ bool DraftPolicy::keep_guess(Chain& chain, float p) const {
     return true;
 }
 
-bool DraftPolicy::should_draft() {
+bool DraftPolicy::choose_drafting() {
     if (pause_ == 0 && drafting_.steps >= kTrialSteps &&
         drafting_.get_ms_per_token() > (1 + kMargin) * steps_.get_ms(1)) {
         pause_ = kPauseSteps;
@@ -133,6 +134,10 @@ int DraftPolicy::choose_chain(int guesses, double chance, int n, int match) cons
 }
 
 void DraftPolicy::observe(const WindowOutcome& o) {
+    for (Share& s : guesses_)
+        s.add(0, false, kForget);
+    for (Share& s : lookups_)
+        s.add(0, false, kForget);
     if (o.step_ms > 0) {
         double ms = steps_.observe(o.rows, o.step_ms);
         if (o.drafted > 0)
@@ -157,15 +162,16 @@ void DraftPolicy::observe(const WindowOutcome& o) {
 }
 
 void DraftPolicy::change_text() {
-    const auto fade = [](auto& shares) {
-        for (Share& s : shares) {
-            const double most = 8, n = s.kept + s.lost;
-            s.add(0, false, n > most ? most / n : 1);
-        }
+    const auto fade = [](auto& shares, double most) {
+        for (Share& s : shares)
+            if (const double n = s.kept + s.lost; n > most)
+                s.add(0, false, most / n);
     };
-    fade(guesses_);
-    fade(lookups_);
-    fade(chains_);
+    fade(guesses_, 6);
+    fade(lookups_, 1);
+    fade(chains_, 1);
+    drafting_ = {};
+    pause_ = 0;
 }
 
 double DraftPolicy::get_ms_per_token() const { return rate_.steps > 0 ? rate_.get_ms_per_token() : steps_.get_ms(1); }

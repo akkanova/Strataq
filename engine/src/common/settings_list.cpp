@@ -174,7 +174,7 @@ constexpr SettingInfo kSettings[] = {
      "Sets the unroll count of small-batch kernels. The per-card defaults set 3 for gfx12 and gfx1151."},
     {"spec-cost", Switch, Shared, Default,
      "Checks only the drafted tokens that pay by the measured step times. On by default in strata-qwen4 and "
-     "strata-nemochonk, and on sm_121."},
+     "strata-nemochonk."},
     {"spec-coupled", Switch, Shared, OptIn,
      "Turns on coupled sampled drafting for speculative decoding. Off by default."},
     {"spec-gumbel", Switch, Shared, OptIn, "Drafts with Gumbel-max coupled sampling. Off by default."},

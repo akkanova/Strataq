@@ -30,10 +30,10 @@ private:
     std::unordered_map<std::string, int32_t> tokens_;
 };
 
-/// The fewest guesses worth making: a shorter series is often a coincidence.
+/// How far a series must go on to be believed: a shorter one is often a coincidence.
 inline constexpr int kLeastSeries = 8;
 
-/// Writes up to `most` guesses of the tokens after `text` to `out` and gets how many: at least kLeastSeries, or 0.
+/// Writes up to `most` guesses of the tokens after `text` to `out` and gets how many; 0 unless there are kLeastSeries.
 /// The last three blocks of some length (at most 256 tokens) must agree in at least half of their tokens.
 int propose_series(const std::vector<int32_t>& text, const NumberTokens& numbers, int most, int32_t* out);
 
