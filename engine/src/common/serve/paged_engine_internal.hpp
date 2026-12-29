@@ -464,9 +464,11 @@ private:
     /// Moves the lowest-priority conversation paused in RAM to the SSD (forgetting it when the copy fails); false when
     /// none is there.
     bool move_down();
-    /// Moves paused conversation `p`, in RAM, to the SSD (forgetting it when the copy fails); false when the copy
-    /// failed.
+    /// Moves paused conversation `p`, in RAM, to the SSD.  False when it is forgotten instead, as the copy failed or
+    /// --ssd-pause-mib has no room for it.
     bool move_to_ssd(std::vector<Paused>::iterator p);
+    /// Forgets paused conversation `p` for want of room on the SSD.
+    void forget_paused(std::vector<Paused>::iterator p);
     /// Moves the lowest-priority conversations paused in RAM to the SSD while those in RAM take more than the budget.
     void trim_ram();
     /// Deletes the unusable pause files, the oldest first, then forgets the lowest-priority paused conversations, while

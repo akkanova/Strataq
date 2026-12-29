@@ -20,9 +20,8 @@ void Model::note_tokens(const ConversationState& c, const int32_t* tokens, int n
     const core::OnDevice on(device_);
     const DrafterWeights& w = *weights_.drafter();
     const size_t N = (size_t) geometry().n_embd;
-    const bool is_step = row + n <= kWindowTokens;
     copy_rows(hidden_, c.last_hidden, 1);
-    copy_rows(hidden_ + N, is_step ? window_hidden_ + (size_t) row * N : x_, n);
+    copy_rows(hidden_ + N, reads_prompt_ ? x_ : window_hidden_ + (size_t) row * N, n);
     join(tokens, n, pictures);
     copy_rows(x_, joined_, n);
     normalize(x_, w.layer.mixer.norm, n);

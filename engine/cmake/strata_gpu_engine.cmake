@@ -417,17 +417,19 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_library(strata_staged_relu STATIC src/common/kernels/prefill/staged_relu_experts.cu)
   target_link_libraries(strata_staged_relu PUBLIC strata_kernels strata_core ${_strata_gpu_runtime_target})
   if(STRATA_ENABLE_CUDA)
+    target_sources(strata_staged_relu PRIVATE src/common/kernels/prefill/moe_mxfp4_i8.cu)
     target_compile_definitions(strata_staged_relu PRIVATE STRATA_PREFILL_MMQ=1)
     target_link_libraries(strata_staged_relu PUBLIC strata_mmq)
   endif()
 
   # Mistral 5 NemoChonk (src/models/nemochonk), whose engine is strata-nemochonk: its own kernels
-  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attention.cu
+  add_library(strata_nemochonk_kernels STATIC src/models/nemochonk/kernels/cuda/attend_long.cu
+              src/models/nemochonk/kernels/cuda/attention.cu
               src/models/nemochonk/kernels/cuda/feed_forward.cu src/models/nemochonk/kernels/cuda/gdp.cu
               src/models/nemochonk/kernels/cuda/request.cu src/models/nemochonk/kernels/cuda/residual.cu
               src/models/nemochonk/kernels/cuda/router.cu)
   target_include_directories(strata_nemochonk_kernels PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata_nemochonk_kernels PUBLIC strata_core strata_artifact)
+  target_link_libraries(strata_nemochonk_kernels PUBLIC strata_kernels strata_core strata_artifact)
   if(STRATA_BUILD_TESTS)
     # each kernel against its formula in double precision; needs a GPU, no model
     foreach(_t attention_parity gdp_parity layer_parity)
@@ -439,7 +441,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
   add_library(strata_nemochonk STATIC src/models/nemochonk/conversation_state.cpp src/models/nemochonk/cpu_experts.cpp
               src/models/nemochonk/drafter.cpp src/models/nemochonk/lent_experts.cpp src/models/nemochonk/model.cpp
-              src/models/nemochonk/paged_model.cpp src/models/nemochonk/weights.cpp)
+              src/models/nemochonk/paged_model.cpp src/models/nemochonk/prompt.cpp src/models/nemochonk/weights.cpp)
   target_include_directories(strata_nemochonk PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_nemochonk PUBLIC strata_nemochonk_kernels strata_relu_expert_cpu strata_one_gpu
                         strata_gemm strata_staged_relu)
