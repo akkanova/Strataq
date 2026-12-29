@@ -173,7 +173,8 @@ constexpr SettingInfo kSettings[] = {
     {"small-unr", Int, Shared, Default,
      "Sets the unroll count of small-batch kernels. The per-card defaults set 3 for gfx12 and gfx1151."},
     {"spec-cost", Switch, Shared, Default,
-     "Plans speculative windows by cost. The per-card defaults turn it on for sm_121."},
+     "Checks only the drafted tokens that pay by the measured step times. On by default in strata-qwen4 and "
+     "strata-nemochonk, and on sm_121."},
     {"spec-coupled", Switch, Shared, OptIn,
      "Turns on coupled sampled drafting for speculative decoding. Off by default."},
     {"spec-gumbel", Switch, Shared, OptIn, "Drafts with Gumbel-max coupled sampling. Off by default."},
@@ -235,7 +236,9 @@ constexpr SettingInfo kSettings[] = {
     {"gpu-mib", Text, Shared, Default,
      "Sets each card's memory for its pool and dense weights in MiB, one per card (the last serves the cards "
      "beyond it). Default: what the GPU has free.", true},
-    {"lookahead", Int, Shared, Default, "Sets how many drafted tokens a conversation's step checks.", true},
+    {"lookahead", Int, Shared, Default,
+     "Sets how many drafted tokens a conversation's step checks at most. Default: 7 in strata-qwen4 and "
+     "strata-nemochonk, else the drafter's.", true},
     {"lookup-chain", Int, Shared, Default,
      "Sets how many tokens a lookup in the conversation may draft (0 to 7). Default 0, off.", true},
     {"lookup-chain-min", Int, Shared, Default, "Sets the shortest match a lookup drafts from. Default 3."},

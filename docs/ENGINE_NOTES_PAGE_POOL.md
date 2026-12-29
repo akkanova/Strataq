@@ -70,7 +70,7 @@ The `WindowPlanner` chooses each window by the time it measured (`DraftPolicy` e
 
 - A guess of the drafter joins if the chance that it and all before it are kept, times the time a token takes, is more
   than the time of one more row. If a token takes 6 ms and a row 3 ms, that is a chance above 1/2. The chances come from
-  the share of kept guesses with about the same drafter probability. `--spec-cost off` turns this off, and it is off in
+  the share of kept guesses with about the same drafter probability. `--spec-cost 0` turns this off, and it is off in
   `strata-ds41`. `--lookahead` (default 7), `--rows`, `--mtp-max-t` and the confidence limits (`--draft-confidence-pct`,
   `--draft-cumulative-pct`; request keys `dspark_conf`, `dspark_cum` / `spec_cum`, `spec`) still cap it.
 - A lookup is checked instead of asking the drafter when it should write more tokens per millisecond.
