@@ -246,6 +246,12 @@ private:
     const void* wq(const char* name, int& type) const;
     bool make_q4_dense(const std::vector<uint8_t>& blob, std::string& err);
     bool make_q4_head(std::string& err);
+    /// Gets the size of screen_ for a draft head of `rows` rows of `row_bytes` each, or 0 when it gets no screen
+    uint64_t get_screen_bytes(int64_t rows, uint64_t row_bytes) const;
+    /// Makes screen_ where the draft head gets one and there is memory for it
+    void try_make_draft_screen(uint64_t row_bytes);
+    /// Gets how many floats head_logits_ holds: the scores of max_t_ tokens, then q8_0_screen_scores' scratch
+    uint64_t get_logits_floats(int64_t n_vocab) const;
     std::vector<float> lg_host_;
     /// Stages rows 0 .. T - 1 of a prompt chunk, round or chain: `tokens` at the cells from `cell0` on.
     void put_rows(const int32_t* tokens, int T, int64_t cell0);
@@ -318,6 +324,7 @@ private:
     uint8_t* dhead_ = nullptr;
     int32_t* dvocab_ = nullptr;
     int64_t n_dvocab_ = 0;
+    uint8_t* screen_ = nullptr;   ///< the 2-bit copy of dhead_ that scores it (q8_0_screen.hpp), or null
     std::string rt_dir_;
     int64_t window_ = 0;        // attention over the last window_ cells (0 = every cell)
     int64_t prompt_len_ = 0;

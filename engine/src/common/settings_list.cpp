@@ -152,6 +152,9 @@ constexpr SettingInfo kSettings[] = {
     {"q50-512-min", Int, Shared, Default, "Sets the minimum for the Q5_0 512-wide CPU expert path. Default 2."},
     {"q6-packed", Switch, Shared, Default,
      "Uses the packed Q6 weight layout. The per-card defaults turn it on for gfx1151; setup turns it on too."},
+    {"q8-mma", Switch, Shared, Default,
+     "Runs Q8_0 products of several tokens on int8 tensor cores (the same bits). 1 forces it for every shape, 0 turns "
+     "it off; unset uses it where it is faster on RTX 30 and 40 cards."},
     {"q8-packed", Switch, Shared, Default,
      "Uses the packed Q8 weight layout. The per-card defaults turn it on for gfx1151; setup turns it on too."},
     {"read-ahead", Switch, Shared, Default, "Reads model files ahead of use. On by default; 0 turns it off."},
@@ -301,6 +304,9 @@ constexpr SettingInfo kSettings[] = {
      "Lets each batch window commit its own rows; on by default with 2+ batch slots. 0 turns it off."},
     {"commit-batch", Switch, Qwen38, Default,
      "On by default; 0 turns off the batched per-layer commit of verified tokens."},
+    {"draft-screen", Switch, Qwen38, Default,
+     "Scores a drafter's Q8_0 output layer from a 2-bit copy of it and computes only the best rows exactly. On by "
+     "default on NVIDIA cards; 0 reads every weight."},
     {"early-launch", Switch, Qwen38, Default,
      "Queues each decode step on the GPU while the step before it runs (one GPU, all experts on it). On by default; "
      "0 turns it off. Turning it on while the engine runs works only if it was on at the start.", true},
@@ -390,7 +396,8 @@ constexpr SettingInfo kSettings[] = {
      "Fuses the per-layer verify steps into fewer launches. Off by default; per-card defaults: gfx1151."},
     {"lfuse-gate", Switch, Qwen38, Default, "On by default; 0 turns off the gate step of the fused per-layer verify."},
     {"lfuse-pair", Switch, Qwen38, Default,
-     "On by default; 0 turns off the paired step of the fused per-layer verify."},
+     "On by default; 0 turns off the paired step of the fused per-layer verify, and on RTX 30 and 40 cards the shared "
+     "expert's gate and up products in one launch."},
     {"lm-hip", Switch, Qwen38, OptIn,
      "Lets AMD builds use the layer-major prompt path, which has so far been run on NVIDIA. Off by default."},
     {"lm-prefetch", Switch, Qwen38, Default,

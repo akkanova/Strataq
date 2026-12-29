@@ -33,15 +33,15 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
 - [Project Maya](https://github.com/mw00/project-maya) by Peasant Smith (mw00) and its contributors (MIT): the
   DeepSeek-V4.1 engine. See `engine/third_party/project-maya/NOTICE.md`.
 - [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo, itself built on Strata, and its RTX 30 series fork
-  [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) (MIT): the ranking of Qwen4-35B-A3B's experts
-  (`data/expert-profile-qwen4.bin`) and kernels for RTX 30 series cards, as noted where they are.
+  [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) (MIT; see `engine/third_party/basalt-ampere/NOTICE.md`):
+  - the ranking of Qwen4-35B-A3B's experts (`data/expert-profile-qwen4.bin`);
+  - in `engine/src/common/kernels/cuda/`, the grouped experts that load whole rows of weights at once
+    (`whole_row_experts.cu`), the Q8_0 products on int8 tensor cores (`native_q8_0_mma.cu`) and the 2-bit copy that
+    scores a drafter's output layer (`q8_0_screen.cu`);
+  - the ideas of its peer mode, in which a second GPU computes experts while the first runs every layer
+    (`engine/src/models/qwen38/lent_window.cpp`), and of moving experts while the drafter guesses.
 - [libstrix](https://github.com/asf0/libstrix) by asf0 (MIT): the workgroup barrier of the gfx1151 fused prompt experts.
   See `engine/third_party/libstrix/NOTICE.md`.
-- [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) (MIT, Copyright (c) 2026 Jesús Gulfo): the grouped GPU
-  experts that load whole rows of MXFP4 weights at once, which
-  `engine/src/common/kernels/cuda/whole_row_experts.cu` follows; and the ideas of its peer mode, in which a second GPU
-  computes experts while the first runs every layer (`engine/src/models/qwen38/lent_window.cpp`), and of moving experts
-  while the drafter guesses.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen).
 - Strata's web page, which Strataq's TypeScript app replaced: its Monitor tab started from @code-martin's dashboard

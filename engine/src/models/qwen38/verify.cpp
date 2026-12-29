@@ -51,6 +51,7 @@
 #include "strata/models/qwen38/kernels/gr.hpp"
 #include "strata/models/qwen38/kernels/kv_q4.hpp"
 #include "strata/models/qwen38/kernels/kv_q8.hpp"
+#include "strata/common/kernels/mma_card.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/models/qwen38/kernels/native_gr_postops.hpp"
@@ -167,6 +168,13 @@ RouteResidentCfg& route_resident_cfg() {
     return c;
 }
 inline bool g_lfuse_gate() { static const bool on = strata::settings().is_on("lfuse-gate", true); return on; }
+/// Whether to compute the shared expert's gate and up products in one launch (the same bits as two) on the current
+/// card even without the rest of lfuse.  It was faster at every window size on an RTX 3080 and a 3060; other cards of
+/// compute capability 8.x follow them.
+inline bool is_pair_faster() {
+    const int cc = strata::kernels::get_mma_card().cc;
+    return cc >= 80 && cc < 90;
+}
 inline bool g_lfuse_pair() { static const bool on = strata::settings().is_on("lfuse-pair", true); return on; }
 inline bool g_qdedup() { static const bool on = strata::settings().is_on("verify-qdedup", false); return on; }
 // S26 STRATA_QFUSE=1: activation q8_1 images written by their producers (the GDN output norm) - the same bytes
@@ -2091,7 +2099,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 shared_expert_multi(n, xm, sh_bf16_ + tb * N, nsw, (const uint16_t*) wgi->data, sh_gate_ + (size_t) tb * g.n_ff,
                                     sh_up_ + (size_t) tb * g.n_ff, sh_g_ + tb, shared_ + tb * N, N, g.n_ff, sh_stream,
                                     qdedup ? (const void*) (nat_xq_ + (size_t) tb * (N / 32) * 36) : nullptr,
-                                    (sg_ready ? 1 : 0) | (lfuse_on(n) && g_lfuse_pair() ? 2 : 0));
+                                    (sg_ready ? 1 : 0) | (g_lfuse_pair() && (lfuse_on(n) || is_pair_faster()) ? 2 : 0));
                 sg_gated_[grp] = sg_ready;
             } catch (const std::exception& e) {
                 err = std::string("verify shared expert: ") + e.what();
