@@ -2,6 +2,7 @@
 #pragma once
 
 #include "strata/common/serve/paged_engine.hpp"
+#include "strata/base/platform/job_thread.hpp"
 #include "strata/base/settings.hpp"
 
 #include "strata/base/gpu/memory_info.hpp"
@@ -59,8 +60,8 @@ using Clock = std::chrono::steady_clock;
 constexpr uint64_t kEveryStepFreeBytes = 1ull << 30;
 /// The decode steps from one time that the adaptive tier tells the pools which experts the last step used to the next.
 /// The pools need it only to choose what a growing conversation evicts, and it takes 1.1 ms (620 experts of Mistral 5
-/// Nano, Ryzen 9 5900XT).
-constexpr int64_t kNoteUsesEvery = 4;
+/// Nano, Ryzen 9 5900XT) to 4 ms (1,390 of Qwen4-35B-A3B).
+constexpr int64_t kNoteUsesEvery = 16;
 /// The RAM (and Windows commit room) that the RAM's pool leaves free when it grows, for the engine's later
 /// allocations and for other programs.  A guess, not a measurement: a start that left 0.8 GiB of the commit limit
 /// served, and one that left 0.1 GiB failed on its next allocation.
@@ -494,9 +495,16 @@ private:
     /// layer when they beat it by --adapt-min-gain routings.  The routing counts then decay by
     /// settings_.popularity_decay per step.  False (ERR printed) when a copy failed.
     bool adapt_experts();
-    /// Runs the round that decode_step left for the next step (PagedModelFacts::adapts_while_guessing), if any; false
-    /// (and `err`) when it or an earlier one failed.
-    bool adapt_if_due(std::string& err);
+    /// Tells whether the adaptive tier's round after this step waits for the next one's guesses (adapt_while_guessing).
+    bool can_adapt_later() const;
+    /// Runs or, with PagedModelFacts::adapts_beside_guessing, starts the round that decode_step left for the next step,
+    /// if any: the model calls it (PagedModel::while_guessing).
+    void adapt_while_guessing();
+    /// Runs the round that decode_step left for the next step if no guess did, or waits for its end; false (and `err`)
+    /// when it or an earlier one failed.
+    bool finish_adapting(std::string& err);
+    /// Runs the round left for the next step.
+    void adapt_late();
     /// Gets the swaps a round would make between the experts without a slot in `slots` (per layer * n_expert + expert)
     /// and those with one, by the model's facts: choose_expert_swaps or, at most `most`, choose_swaps_across_layers.
     std::vector<strata::core::ExpertSwap> choose_swaps(
@@ -543,10 +551,10 @@ private:
     /// Waits for the move streams' copies while any may read the RAM's pool (RamExperts::set_before_reuse); called
     /// from any thread that changes the RAM's pool.
     void wait_ram_readers();
-    /// Loads a batch of the start-up fill (fill_round), or waits until pages open to its experts.  The serve loop runs
-    /// it between requests, and decode_step after each step, while the fill runs.  False on a load or residency
-    /// upload failure (reported on stderr).
-    bool fill_experts();
+    /// Loads a batch of the start-up fill (fill_round), or with `waits` waits until pages open to its experts.  The
+    /// serve loop runs it between requests, and decode_step after each step (without waiting: that stopped answers for
+    /// 1.4 s after each prompt), while the fill runs.  False on a load or residency upload failure (reported on stderr).
+    bool fill_experts(bool waits);
     /// Runs fill batches until no more experts can load immediately.  read_prompt uses it before non-final chunks
     /// to avoid repeated SSD reads, while one-chunk prompts can start immediately.  Ends early when `should_stop`.
     /// False on a load or residency upload failure (reported on stderr).
@@ -699,7 +707,8 @@ private:
     /// The tokens written since steer_drafter's last switch while is_drafter_wanted disagreed with
     /// settings_.drafter, and the count at which it switches
     int64_t drafter_disagreed_ = 0, drafter_switch_at_ = kAutoDrafterDebounceTokens;
-    bool adapt_due_ = false;           ///< the last step's round waits for the next step (adapt_if_due)
+    bool adapt_due_ = false;           ///< the last step's round waits for the next step (can_adapt_later)
+    strata::platform::JobThread adapt_thread_;   ///< runs it with PagedModelFacts::adapts_beside_guessing
     bool adapt_failed_ = false;        ///< such a round failed
     int64_t adapted_at_ = 0;           ///< steps_ at adapt_experts' last round
     int64_t noted_at_ = 0;             ///< steps_ when adapt_experts last told the pools which experts were used

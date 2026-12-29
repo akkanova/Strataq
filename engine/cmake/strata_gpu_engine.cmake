@@ -1268,6 +1268,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_test(NAME platform_piece_reads_test COMMAND platform_piece_reads_test)
 
   # The required pinned buffers (pin_budget.hpp) against a simulated ceiling; skips without a GPU.
+  add_executable(platform_job_thread_test src/base/platform/job_thread_test.cpp)
+  target_include_directories(platform_job_thread_test PRIVATE include)
+  target_link_libraries(platform_job_thread_test PRIVATE Threads::Threads)
+  add_test(NAME platform_job_thread_test COMMAND platform_job_thread_test)
+
   add_executable(pin_budget_test src/base/gpu/pin_budget_test.cpp)
   target_link_libraries(pin_budget_test PRIVATE strata_core ${_strata_gpu_runtime_target})
   add_test(NAME pin_budget_test COMMAND pin_budget_test)

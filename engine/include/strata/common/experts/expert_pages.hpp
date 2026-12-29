@@ -163,8 +163,11 @@ public:
     /// Tells the engine where the experts of the queued copies are, once it knows that the copies ended.
     void finish_landing();
     /// Counts a use of an expert the pool holds, so that a conversation evicts it after the experts used less
-    /// recently (nothing when the pool does not hold it).
-    void note_use(ExpertKey key) { (void) pool_->use_expert(key); }
+    /// recently (nothing when the pool does not hold it).  `slot`: where the pool has it, if the caller knows, which
+    /// spares a search.
+    void note_use(ExpertKey key, int32_t slot = kNotResident) {
+        (void) pool_->use_expert(key, slot == kNotResident ? no_page : (PageId) slot);
+    }
     /// Gets what the pool has done since it opened (EXPERT_TRAFFIC): it counts its loads, evictions and swaps, its
     /// users the hits and misses (RamExperts and the paged engine) and SSD reads (RamExperts).
     ExpertTraffic& traffic() { return traffic_; }

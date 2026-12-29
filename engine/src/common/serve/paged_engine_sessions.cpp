@@ -296,6 +296,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
 }
 
 bool PagedEngine::make_room(Held& h, int64_t tokens, std::string& err, std::optional<int64_t> priority) {
+    adapt_thread_.wait();   // (it moves the pools' pages too)
     const uint64_t before = h.gpu_tokens.get_used();
     while (!h.gpu_tokens.try_reserve((uint64_t) tokens)) {
         Held* victim = find_idle(&h);

@@ -147,10 +147,13 @@ struct PagedModelFacts {
     bool lends_for_prompts = false;
     /// The adaptive tier also swaps the experts that the cards lend (measured for Mistral 5 Nano only).
     bool adapts_lent_experts = false;
-    /// propose runs while_guessing, in which the adaptive tier then does its round (with swaps_across_layers, so that
-    /// it moves none of the drafter's experts, and without pipeline stages).  Such a model's publish_residency changes
+    /// propose runs while_guessing, in which the adaptive tier then does its round (without pipeline stages, and only
+    /// when it moves none of the drafter's experts).  Such a model's publish_residency changes
     /// the experts' places for the work queued after it, not for the guess that is being computed.
     bool adapts_while_guessing = false;
+    /// That round may run on a thread of its own beside propose, which then only starts it: propose and the round share
+    /// no data on the host, and the round leaves the drafter's experts where they are.
+    bool adapts_beside_guessing = false;
     /// The adaptive tier lets an expert take the place of one of another layer (choose_swaps_across_layers): one
     /// card runs all layers, and all experts have the same size.
     bool swaps_across_layers = false;

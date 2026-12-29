@@ -292,6 +292,7 @@ public:
         return std::any_of(cards_.begin(), cards_.end(), [](const ModelCard& mc) {
             return mc.d_host != nullptr && mc.ver->is_gpu_plan() && mc.ver->get_ram_share() > 0;
         });
+        count_draft_uses();
     }
     bool get_expert_skips(strata::core::ExpertSkips& skips) const override {
         skips = strata::core::get_expert_skips();
@@ -444,6 +445,11 @@ std::string get_split_hop_refusal(const Options& o);
 std::string get_default_split_refusal(const Options& o);
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter);
 uint64_t get_drafter_blob_bytes(const Model& m);
+    /// The experts that guesses routed to since count_draft_uses.  The adaptive tier's round changes the use counts
+    /// while propose runs.
+    std::vector<int32_t> draft_routes_;
+    /// Counts them as the model's own, so that the adaptive tier brings in the popular ones.
+    void count_draft_uses();
 bool has_drafter(const Model& m, const ModelCard& card);
 uint64_t get_head_bind_bytes(const Model& m, const ModelCard& card);
 int64_t get_pool_max_experts(const Model& m);
@@ -733,6 +739,7 @@ void PagedQwen::apply_plan_settings() {
         ver.set_ram_share(every_miss_ ? 256 : m_.drive.d.pcie_num);
     }
 }
+    facts.adapts_while_guessing = facts.adapts_beside_guessing = cards_.size() == 1;
 
 void PagedQwen::refine_pcie_shares() {
     Options& o = m_.o;
@@ -1695,15 +1702,11 @@ int PagedQwen::propose(strata::serve::PagedPart& last, int session, int32_t, int
     const int got = drafter_->propose(session, part.pages, part.ss, conv_.ver.final_R_all(), n, out, err, draft);
     if (got < 0)
         (void) wait_state(err);
-    else if (n > 0)   // the draft's routings count as the model's do, so the adaptive tier brings in the popular ones
-        for (const int32_t expert : m_.mtp.get_routed()) {
-            if (std::vector<float>& usage = m_.drive.d.usage; !usage.empty())
-                usage[(size_t) (m_.g.n_layers * m_.g.n_expert + expert)] += 1.0f;
-            else
-                pcards_.back().experts.note_use({(int32_t) m_.g.n_layers, expert});
-        }
+    else if (n > 0)
+        draft_routes_.insert(draft_routes_.end(), m_.mtp.get_routed().begin(), m_.mtp.get_routed().end());
     return got;
 }
+    count_draft_uses();
 
 bool PagedQwen::can_launch_early(const std::vector<strata::spec::StepRow>& rows,
                                  const std::vector<int>& next_rows) const {
@@ -1759,6 +1762,7 @@ bool PagedQwen::get_row_coordinates(const std::vector<strata::spec::StepRow>& ro
 
 bool PagedQwen::switch_drafter(bool on, std::string& err) {
     if (!on) {
+    m_.mtp.set_meanwhile(while_guessing);
         m_.unload_drafter();
         if (std::vector<float>& usage = m_.drive.d.usage; !usage.empty())   // (or the adaptive tier brings them back)
             std::fill(usage.begin() + m_.g.n_layers * m_.g.n_expert, usage.end(), 0.0f);
@@ -1772,6 +1776,16 @@ bool PagedQwen::switch_drafter(bool on, std::string& err) {
     }
     // The drafter's experts join its card's ranking (get_card_ranking), pushing out the card's least ranked experts,
     // or leave it.  On a layer split with hops this drops the experts the card held for other cards until the engine
+void PagedQwen::count_draft_uses() {
+    for (const int32_t expert : draft_routes_) {
+        if (std::vector<float>& usage = m_.drive.d.usage; !usage.empty())
+            usage[(size_t) (m_.g.n_layers * m_.g.n_expert + expert)] += 1.0f;
+        else
+            pcards_.back().experts.note_use({(int32_t) m_.g.n_layers, expert});
+    }
+    draft_routes_.clear();
+}
+
     // places them again (its next pool resize or cut move).
     PagedCard& card = pcards_.back();
     int64_t most = get_pool_max_experts(m_);

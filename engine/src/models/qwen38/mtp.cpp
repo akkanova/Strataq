@@ -1637,6 +1637,8 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
                 return report_cuda_error(err, "mtp draft step: ");
         }
         (void) gpu::query_stream(cs_);
+        if (meanwhile_)
+            meanwhile_();
         prefetch_ple(tokens[a]);
         progress_at("mtp draft: waiting for the GPU");   // #2065
         for (int j = 0; j + 1 < max_steps; ++j) {
@@ -1660,6 +1662,8 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         if (dt) g_dt.launch_ms += hms(tl);
         if (dt) gpu::record_event(g_dt.ea[0], cs_);
         (void) gpu::query_stream(cs_);
+        if (meanwhile_)
+            meanwhile_();
         prefetch_ple(tokens[a]);
         progress_at("mtp draft: waiting for the GPU");   // #2065: a stall here read as "decode", the verify window before it
         tl = Clock::now();

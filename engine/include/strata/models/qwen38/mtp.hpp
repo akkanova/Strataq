@@ -143,8 +143,12 @@ public:
     /// Also called once for the last step of a chain that reached its length (so the rule sees every draft). Empty: min_p decides.
     void set_chain_rule(std::function<bool(int, float)> f) { chain_rule_ = std::move(f); }
 
+    /// Has the next draft calls run `f` once each, while the GPU computes their first step.
+    void set_meanwhile(std::function<void()> f) { meanwhile_ = std::move(f); }
+
     void set_ple_session(SessionState* s) { ple_ss_ = s; }
     std::function<bool(int, float)> chain_rule_;
+    std::function<void()> meanwhile_;
     bool coupled() const { return coupled_active_; }
     /// PROBABILISTIC DRAFT ACCEPTANCE (core/spec_prob.hpp, STRATA_SPEC_PROB=1): this request's drafts are SAMPLED from
     /// q and each draft j's distribution is in spec_q() + j * kSpecQStride (ids, -1 terminated; then float bits),
