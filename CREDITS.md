@@ -32,6 +32,9 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
   `engine/third_party/strata-ggml/LICENSE`.
 - [Project Maya](https://github.com/mw00/project-maya) by Peasant Smith (mw00) and its contributors (MIT): the
   DeepSeek-V4.1 engine. See `engine/third_party/project-maya/NOTICE.md`.
+- [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo, itself built on Strata, and its RTX 30 series fork
+  [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) (MIT): the ranking of Qwen4-35B-A3B's experts
+  (`data/expert-profile-qwen4.bin`) and kernels for RTX 30 series cards, as noted where they are.
 - [libstrix](https://github.com/asf0/libstrix) by asf0 (MIT): the workgroup barrier of the gfx1151 fused prompt experts.
   See `engine/third_party/libstrix/NOTICE.md`.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
