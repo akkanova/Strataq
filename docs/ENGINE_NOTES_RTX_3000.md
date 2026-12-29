@@ -547,6 +547,17 @@ faster one: the 3080 runs every layer, and the 3060 computes the experts that it
 `--layer-split auto` now does that (`take_lenders` in `qwen38/paged_model.cpp`). `--remote-experts off` or
 `--layer-split N` split the layers.
 
+Only this model on this pair of cards was measured, so `auto` still splits the layers in the other cases:
+
+- The model is not Qwen4-35B-A3B, or its experts are in a format that a lender cannot compute.
+- The cards together have room for every expert. Then no expert waits for the CPU, and lending was not measured.
+- RAM has no room for copies of the experts that one card alone would lack. It reads those from RAM for a prompt.
+- No card has room for all layers, or no other card has room for experts.
+- The cards are AMD's.
+
+`--remote-experts on` lends in the second, third and last case too. The fastest card with enough free memory runs the
+layers, even when another has more memory. `--gpu-mib` lists the cards by their numbers, as the Memory panel does.
+
 The time to check a window of guesses, by its rows, and the answers' speed for a conversation, a long JSON list and an
 essay (the prompts and temperatures of Basalt-Ampere's benchmark). Two starts each, their mean:
 
@@ -570,6 +581,11 @@ the order in which a token's experts are added up differs. With 16 forced tokens
 next tokens' probabilities moved by a mean KL divergence of 0.002 to 0.003 (two builds) against the 3080 computing all
 of them. Computing them on the CPU moved them by 0.01 to 0.04. Greedy answers of two starts differ in any case, with
 one card or two, because which experts a GPU holds depends on what it did before.
+
+An expert must be on one card only, or its result would be added twice. The pools leave out what another card holds
+(`ExpertPages::Hooks::is_elsewhere`), and the tables that the GPUs read give each expert to one of them
+(`share_experts`). `--check-lent-experts 1` counts both while the engine runs. After two prompts of 11,282 and 13,782
+tokens and an answer of 3,480, no expert was on both cards and none of 1.6 million uses was added twice.
 
 What else made the steps faster, on one card too:
 

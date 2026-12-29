@@ -338,12 +338,6 @@ private:
     /// Gets which of `cards_` is `card`, which is no lender; and the engine's card of cards_[k].
     size_t get_model_index(const PagedCard& card) const { return card.index - lent_.size(); }
     PagedCard& get_paged_card(size_t k) const { return pcards_[lent_.size() + k]; }
-    /// Tells whether a lender holds expert `i` (layer * n_expert + expert).
-    bool is_lent(size_t i) const {
-        return std::any_of(pcards_.begin(), pcards_.begin() + (ptrdiff_t) lent_.size(), [i](const PagedCard& c) {
-            return i < c.lent.size() && c.lent[i] != strata::core::kNotResident;
-        });
-    }
     /// Gets a conversation's part on card `k`, and on the first one, which owns its host checkpoints.
     Part& get_card_part(const PagedParts& parts, size_t k) const { return get_part(*parts[lent_.size() + k]); }
     Part& get_lead(const PagedParts& parts) const { return get_card_part(parts, 0); }
@@ -474,7 +468,6 @@ private:
 };
 
 std::vector<int> take_lenders(Options& o, PagedSettings& s);
-void choose_adaption(Options& o);
 std::string get_split_hop_refusal(const Options& o);
 std::string get_default_split_refusal(const Options& o);
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter);
@@ -533,10 +526,9 @@ int run_paged_engine(int argc, char** argv) {
                                              o.layer_split.empty() &&
                                              strata::settings().is_on("early-launch", true));
     const std::vector<int> lenders = take_lenders(o, settings);
-    choose_adaption(o);
     // (the load may turn "auto" in `o` into the numbers it chose)
     const std::string layer_split = o.layer_split;
-    prime_gpu_queues();
+    prime_gpu_queues(get_main_device(o));
     const bool shared_stream_override = strata::settings().text("sh-stream") != nullptr;
     if (const int status = apply_device_defaults(o); status >= 0) return status;
     const int slots = strata::kernels::kVerifyMaxT;
@@ -638,7 +630,7 @@ int run_paged_engine(int argc, char** argv) {
         std::fprintf(stderr, "error: strata-qwen4: %s\n", why.c_str());
         return 2;
     }
-    if (o.adapt_every > 0 && o.adapt_swaps > 0)   // the routings the engine's adaptive tier counts (the drafter's last)
+    if (o.adapt_every != 0 && o.adapt_swaps > 0)   // the routings the adaptive tier counts (the drafter's last)
         m.drive.d.usage.assign((size_t) ((m.g.n_layers + (drafting ? 1 : 0)) * m.g.n_expert), 0.0f);
     std::string err;
     strata::core::ExpertFiles files;
@@ -738,11 +730,17 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     for (size_t i = 0; i < ranked.size() && (int64_t) i < pool_experts; ++i)
         facts.split_ranking.push_back({ranked[i].first, ranked[i].second});
     facts.gpu_experts = pool_experts;
-    facts.adapt_every = o.adapt_every;
+    facts.adapt_every = o.adapt_every < 0 ? 4 : o.adapt_every;
+    facts.adapt_every_beside = o.adapt_every < 0 ? 1 : o.adapt_every;
     facts.adapt_swaps = o.adapt_swaps;
     facts.adapt_min_gain = o.adapt_min_gain;
     facts.adapt_decay = o.adapt_decay;
-    facts.adapts_while_guessing = facts.adapts_beside_guessing = o.adapts_beside_drafts && cards_.size() == 1;
+    std::string name;
+    uint64_t total = 0, free = 0;
+    bool is_integrated = false;
+    strata::core::read_gpu_memory(conv.ver.device(), name, total, free, is_integrated);
+    // (cards that split the layers, and a GPU that shares the RAM, stop for the moves: other ways were not measured)
+    facts.adapts_while_guessing = facts.adapts_beside_guessing = cards_.size() == 1 && !is_integrated;
     facts.adapts_lent_experts = !lent.empty();
     facts.row_bytes = (uint64_t) m.g.n_embd * sizeof(float);
     facts.cpu_expert_ms = kCpuExpertMs;
@@ -1007,20 +1005,21 @@ std::vector<strata::core::ExpertKey> PagedQwen::get_card_ranking(int64_t lb, int
 
 bool PagedQwen::publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
                                   std::string& err) {
+    // (the engine publishes every card at once, between two windows: all get their part of the same shares)
+    std::vector<const std::vector<int32_t>*> lent;
+    for (size_t s = 0; s < lent_.size(); ++s)
+        lent.push_back(&pcards_[s].lent);
+    const ExpertShares shares = share_experts(m_.host_res, lent);
     if (is_lender(card)) {
-        std::vector<const uint8_t*> at(card.lent.size());
+        const std::vector<int32_t>& slots = shares.lent[card.index];
+        std::vector<const uint8_t*> at(slots.size());
         for (size_t i = 0; i < at.size(); ++i)
-            if (card.lent[i] != strata::core::kNotResident)
-                at[i] = card.experts.pool().page_address((strata::core::PageId) card.lent[i]);
+            if (slots[i] != strata::core::kNotResident)
+                at[i] = card.experts.pool().page_address((strata::core::PageId) slots[i]);
         return lent_[card.index].set_addresses(std::move(at), err);
     }
-    // (a GPU whose lenders have an expert that it lacks does not miss it; the lenders were told first)
-    std::vector<int32_t> slots = m_.host_res;
-    for (size_t i = 0; i < slots.size() && !lent_.empty(); ++i)
-        if (slots[i] == strata::core::kNotResident && is_lent(i))
-            slots[i] = strata::kernels::kOnHelper;
     const strata::core::OnDevice on(card.dev);
-    if (const cudaError_t e = m_.put_residency(cards_[get_model_index(card)].d_res, slots); e != cudaSuccess) {
+    if (const cudaError_t e = m_.put_residency(cards_[get_model_index(card)].d_res, shares.main); e != cudaSuccess) {
         err = "the expert residency table of " + card.id + ": " + cudaGetErrorString(e);
         return false;
     }
@@ -1028,7 +1027,7 @@ bool PagedQwen::publish_residency(const PagedCard& card, const std::vector<const
         const int64_t ne = m_.g.n_expert;
         std::vector<unsigned long long> at((size_t) (m_.g.n_layers * ne), 0);
         for (size_t i = (size_t) (card.lb * ne); i < (size_t) (card.le * ne) && i < host.size(); ++i)
-            at[i] = is_lent(i) ? 0 : (unsigned long long) host[i];
+            at[i] = shares.main[i] == strata::kernels::kOnHelper ? 0 : (unsigned long long) host[i];
         // waits for its own DMA as put_residency does: the windows' non-blocking streams would not wait for it
         if (!strata::core::gpu_copy(d_host, at.data(), at.size() * sizeof at[0]) ||
             gpu::synchronize_stream(nullptr) != cudaSuccess) {
@@ -1153,6 +1152,11 @@ bool PagedQwen::attach_hop(PagedCard& card, std::string& err) {
 }
 
 void PagedQwen::report_hops() const {
+    if (const strata::core::Verifier& ver = conv_.ver;
+        !lent_.empty() && (ver.computed_twice > 0 || strata::settings().is_on("check-lent-experts", false)))
+        std::fprintf(stderr, "%s: %s%lld of %lld routed entries so far were computed by both the GPU that runs the "
+                     "layers and a lender\n", kProgram.c_str(), ver.computed_twice > 0 ? "error: " : "",
+                     (long long) ver.computed_twice, (long long) ver.computed_entries);
     if (m_.o.stats) {
         const auto& d = m_.drive.d;
         std::fprintf(stderr, "strata-qwen4: profile totals: cpu_misses=%lld gpu_hits=%lld cpu_run=%.3f "
@@ -1862,7 +1866,16 @@ bool PagedQwen::switch_drafter(bool on, std::string& err) {
     // places them again (its next pool resize or cut move).
     PagedCard& card = pcards_.back();
     int64_t most = get_pool_max_experts(m_);
-    const auto ranking = get_card_ranking(card.lb, card.le, most);
+    auto ranking = get_card_ranking(card.lb, card.le, most);
+    if (!lent_.empty()) {   // (a lender keeps the experts that it holds)
+        std::erase_if(ranking, [&](const strata::core::ExpertKey& key) {
+            const size_t i = (size_t) (key.layer * m_.g.n_expert + key.expert);
+            return std::any_of(pcards_.begin(), pcards_.end(), [&](const PagedCard& c) {
+                return i < c.lent.size() && c.lent[i] != strata::core::kNotResident;
+            });
+        });
+        most = card.experts.count_fitting(ranking);
+    }
     card.experts.set_ranking(ranking, on ? std::min(most, card.experts.count_fitting(ranking)) : most);
     return true;
 }
@@ -1941,30 +1954,73 @@ std::string get_default_split_refusal(const Options& o) {
     return {};
 }
 
+/// What take_lenders needs to know of a model file: its weights on the GPUs besides the experts, and the experts'.
+struct LendableModel {
+    uint64_t dense_bytes = 0, expert_bytes = 0;
+};
+
+/// Reads the model whose first shard is `path`, or nothing when it is not Qwen4-35B-A3B, for which alone lending was
+/// measured, or a lender could not compute its experts' formats (LentWindow::takes_experts).
+std::optional<LendableModel> read_lendable_model(const std::string& path) {
+    constexpr const strata::core::ModelGeometry& measured = strata::core::Qwen4_35B::g;
+    LendableModel model;
+    std::vector<std::array<int, 3>> types((size_t) measured.n_layers, {-1, -1, -1});   // per layer: gate, up, down
+    try {
+        const std::vector<std::string> shards = strata::gguf_split_paths(path);
+        const strata::GgufFile first(shards.at(0));
+        strata::core::ModelGeometry g;
+        if (!strata::read_geometry(first, g).empty() || g.n_layers != measured.n_layers ||
+            g.n_expert != measured.n_expert || g.n_embd != measured.n_embd || g.n_ff != measured.n_ff ||
+            first.get("prism.hadamard.block_size") != nullptr)
+            return std::nullopt;
+        for (const std::string& shard : shards) {
+            const strata::GgufFile file(shard, &first);
+            for (const strata::TensorInfo& t : file.tensors()) {
+                int layer = -1;
+                if (std::sscanf(t.name.c_str(), "blk.%d.", &layer) == 1 && layer >= (int) g.n_layers)
+                    continue;   // (the drafter's)
+                static constexpr const char* kExpertNames[] = {"ffn_gate_exps.weight", "ffn_up_exps.weight",
+                                                               "ffn_down_exps.weight"};
+                const auto part = std::find_if(std::begin(kExpertNames), std::end(kExpertNames),
+                                               [&](const char* name) { return t.name.ends_with(name); });
+                if (layer >= 0 && part != std::end(kExpertNames)) {
+                    types[(size_t) layer][(size_t) (part - kExpertNames)] = (int) t.type;
+                    model.expert_bytes += strata::tensor_payload_bytes(t);
+                } else if (layer >= 0 || t.name == "output.weight") {   // (the embedding stays in RAM)
+                    model.dense_bytes += strata::tensor_payload_bytes(t);
+                }
+            }
+        }
+    } catch (const std::exception&) {   // (the load says what is wrong with the files)
+        return std::nullopt;
+    }
+    const bool takes = std::all_of(types.begin(), types.end(), [](const auto& t) {
+        return t[0] == t[1] && strata::kernels::native_expert_supported(t[0], t[2], measured.n_embd, measured.n_ff);
+    });
+    return takes ? std::optional(model) : std::nullopt;
+}
+
 /// Chooses between the two ways of using several GPUs that --layer-split auto leaves open.  One GPU then runs every
 /// layer and the others lend it experts, which they compute at the same time as it does, where that was measured to be
-/// faster (Qwen4-35B-A3B on an RTX 3080 and an RTX 3060: docs/ENGINE_NOTES_RTX_3000.md) and the options allow it.  Gets
-/// those others, with `o` and `s` changed to that; or none, and the GPUs split the layers.
+/// faster (Qwen4-35B-A3B on an RTX 3080 and an RTX 3060: docs/ENGINE_NOTES_RTX_3000.md) and plan_lending allows it.
+/// Gets those others, with `o` and `s` changed to that; or none, and the GPUs split the layers.
 std::vector<int> take_lenders(Options& o, PagedSettings& s) {
-    /// What the GPU that runs the model needs free: its weights besides the experts and a conversation take 4 GiB.
-    constexpr uint64_t kLeastFree = 9ull << 30;
-    constexpr int64_t kMeasuredExperts = 256;   // (Qwen4-35B-A3B's a layer; Qwen3.8 has 512)
+    /// What the engine takes on a GPU that runs layers besides weights, experts and the reserve: an RTX 3080's pool
+    /// left 1.5 GiB for the runtime, the verify windows, the drafter and a conversation's fixed state.
+    constexpr uint64_t kBuffers = 3ull << 29;
+    const bool forced = s.remote_experts == "on";
+#if defined(STRATA_USE_HIP)
+    if (!forced)   // (nobody has run it on an AMD GPU)
+        return {};
+#endif
     if (o.layer_split != "auto" || !o.split_device.empty() || o.native_preset.empty() || o.expert_profile.empty() ||
-        s.remote_experts == "off" || s.gpu_experts_only || s.batch_groups != 1 ||
+        s.remote_experts == "off" || s.gpu_experts_only || s.batch_groups != 1 || strata::core::device_count() < 2 ||
         !strata::settings().is_on("gpu-expert-plan", true) || strata::settings().int_or("primary-device", 0) > 0)
         return {};
-    try {
-        const strata::GgufFile file(o.native_preset);
-        const strata::MetaValue* const arch = file.get("general.architecture");
-        const strata::MetaValue* const experts = arch ? file.get(arch->s + ".expert_count") : nullptr;
-        if (experts == nullptr || !experts->is_num() || (int64_t) experts->u != kMeasuredExperts)
-            return {};
-    } catch (const std::exception&) {   // (the load says what is wrong with it)
+    const std::optional<LendableModel> model = read_lendable_model(o.native_preset);
+    if (!model)
         return {};
-    }
-    int main = 0;
-    uint64_t most = 0, main_free = 0;
-    std::vector<int> lenders;
+    std::vector<strata::core::LendingCard> gpus;
     for (int d = 0; d < strata::core::device_count(); ++d) {
         std::string name;
         uint64_t total = 0, free = 0;
@@ -1972,39 +2028,30 @@ std::vector<int> take_lenders(Options& o, PagedSettings& s) {
         strata::core::read_gpu_memory(d, name, total, free, is_integrated);
         if (is_integrated)
             return {};
-        if (total >= most) {
-            main = d;
-            most = total;
-            main_free = free;
-        }
-        if (strata::program::split_walk::card_usable((int64_t) (free >> 20)))   // (as a layer split leaves cards out)
-            lenders.push_back(d);
+        const uint64_t taken = s.get_vram_reserve_bytes() + kBuffers;
+        gpus.push_back({d, strata::core::get_card_speed(d), free - std::min(free, taken)});
     }
-    std::erase(lenders, main);
-    if (lenders.empty() || main_free < kLeastFree)
+    const uint64_t ram = strata::serve::get_ram_pool_bytes(s, o.resident_headroom, model->expert_bytes);
+    const strata::core::LendingPlan plan =
+        strata::core::plan_lending(gpus, model->dense_bytes, model->expert_bytes, ram, forced);
+    if (plan.main < 0) {
+        std::fprintf(stderr, "%s: the GPUs split the layers, as %s\n", kProgram.c_str(), plan.refusal.c_str());
         return {};
-    std::string names;
-    for (const int d : lenders)
-        names += "CUDA" + std::to_string(d) + ", ";
-    std::fprintf(stderr, "%s: CUDA%d runs every layer, and the other GPUs compute experts that they hold for it "
-                 "(--gpu-mib takes the sizes in this order: %sCUDA%d)\n", kProgram.c_str(), main, names.c_str(), main);
+    }
+    std::fprintf(stderr, "%s: CUDA%d runs every layer, and %zu other GPU(s) compute experts that they hold for it\n",
+                 kProgram.c_str(), plan.main, plan.lenders.size());
+    std::vector<int> cards = plan.lenders;   // (the engine's, in their order)
+    cards.push_back(plan.main);
+    if (s.gpu_mib.size() == gpus.size())   // (it lists every GPU, else those that the engine uses)
+        for (size_t d = gpus.size(); d-- > 0;)
+            if (std::find(cards.begin(), cards.end(), (int) d) == cards.end())
+                s.gpu_mib.erase(s.gpu_mib.begin() + (ptrdiff_t) d);
+    s.gpu_mib = strata::core::get_in_card_order(s.gpu_mib, strata::core::get_listed_order(cards, true));
     o.layer_split.clear();
-    o.main_device = main;
+    o.main_device = plan.main;
     s.remote_experts = "on";   // (they do nothing else)
-    (void) strata::core::gpu_set_device(main);
-    return lenders;
-}
-
-/// Chooses how the GPUs' pools follow the experts in use, where the options do not say.
-void choose_adaption(Options& o) {
-    // One GPU that runs every layer moves experts while the drafter guesses and the next step runs, so every step may
-    // move some, as far as its link carries them meanwhile.  Cards that split the layers, and a GPU that shares the
-    // RAM, stop for the moves.
-    int integrated = 0;
-    const int device = std::max(o.main_device, 0);
-    o.adapts_beside_drafts = o.layer_split.empty() &&
-        cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, device) == cudaSuccess && integrated == 0;
-    o.adapt_every = o.adapt_every < 0 ? (o.adapts_beside_drafts ? 1 : 4) : o.adapt_every;
+    (void) strata::core::gpu_set_device(plan.main);
+    return plan.lenders;
 }
 
 /// Pairs a paged card with the Model's cache and session, or those of a layer-split stage, and conv's windows.
@@ -2090,6 +2137,10 @@ bool open_lender(Model& m, PagedCards& cards, LentWindow& lent, int device, cons
     strata::serve::CardPoolPlan plan = strata::serve::plan_card_pool(
         card, s, layout, m.o.max_context, strata::core::choose_expert_page_bytes(get_blob_bytes(m, false)), blobs,
         ranking, (int64_t) ranking.size(), keep, 0);
+    if (plan.bytes < strata::serve::kChunkBytes) {   // (--gpu-mib below the pool's least step)
+        plan.bytes = std::min(plan.room, strata::serve::kChunkBytes);
+        plan.config.chunk_bytes = strata::serve::get_chunk_bytes(plan.bytes, plan.config.page_bytes);
+    }
     plan.config.label_expert = strata::serve::get_expert_labels(m.g.n_layers);
     if (!card.experts.open(strata::serve::get_gpu_chunk_memory(device, plan.config.chunk_bytes), plan.bytes, layout,
                            plan.config, blobs, m.g.n_expert, 0, {}, {false, keep}, err)) {

@@ -596,10 +596,9 @@ const char* get_visible_devices_var() {
 //   decode 2 to 3.6% and two expert slots, four normal ones did not even fix the starts.
 //   STRATA_HIP_QUEUE_PRIME unset: gfx1200 / gfx1201 on Linux only, "nn" (not when GPU_MAX_HW_QUEUES is 1 or 2, #3480); "0": off; any other string is a spec
 //   ('n' = a stream at the default priority, 'h' = at the highest) for experiments on other cards.
-void prime_gpu_queues() {
+void prime_gpu_queues(int dev) {
     const char* env = strata::settings().text("hip-queue-prime");
     if (env != nullptr && std::strcmp(env, "0") == 0) return;
-    const int dev = std::max(0, strata::settings().int_or("primary-device", 0));
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || dev >= n_dev) { (void) cudaGetLastError(); return; }
     const char* spec = env;
@@ -648,8 +647,12 @@ void prime_gpu_queues() {
     std::fprintf(stderr, "strata generate: opened %zu GPU queues in a fixed order (STRATA_HIP_QUEUE_PRIME=0 turns it off)\n", ss.size());
 }
 #else
-void prime_gpu_queues() {}
+void prime_gpu_queues(int) {}
 #endif
+
+int get_main_device(const Options& o) {
+    return o.main_device >= 0 ? o.main_device : std::max(0, strata::settings().int_or("primary-device", 0));
+}
 
 namespace {
 

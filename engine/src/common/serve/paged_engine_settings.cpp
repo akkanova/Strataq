@@ -9,7 +9,8 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
     report.experts_loaded = !filling_since_;
     report.experts_pending = filling_since_ ? ram_.pages().get_missing_count() : 0;
     report.pause_directory = std::filesystem::absolute(pause_prefix_).parent_path().string();
-    for (const PagedCard& card : cards_) {
+    for (const size_t at : listed_order_) {
+        const PagedCard& card = cards_[at];
         const strata::core::PagePoolReport r = card.experts.pool().report();
         strata::serve::Memory& gpu = report.at(card.id);
         strata::core::read_reported_gpu_memory(card.dev, gpu.name, gpu.total, gpu.shared, gpu.free, gpu.unified,
@@ -155,7 +156,8 @@ strata::serve::MemoryReport PagedEngine::describe_memory() const {
 
 std::string PagedEngine::get_gpu_mib(bool asked) const {
     std::string mib;
-    for (const PagedCard& card : cards_) {
+    for (const size_t at : listed_order_) {
+        const PagedCard& card = cards_[at];
         const int64_t given = asked ? settings_.get_gpu_mib(card.index) : -1;
         mib += (mib.empty() ? "" : ",") + std::to_string(given >= 0 ? given : get_card_mib(card));
     }
@@ -198,6 +200,8 @@ std::string PagedEngine::change_settings(const SettingValues& values, std::strin
     }
     if (const std::string why = read_paged_settings(change, s); !why.empty())
         return why;
+    if (change.text("gpu-mib") != nullptr)
+        s.gpu_mib = strata::core::get_in_card_order(s.gpu_mib, listed_order_);
     if (change.text("ram-mib") != nullptr)
         ram_bytes = round_to_chunks(ram_.pages().pool(), std::max((uint64_t) s.ram_mib << 20, ram_.ring_bytes()) -
                                                          ram_.ring_bytes()) + ram_.ring_bytes();

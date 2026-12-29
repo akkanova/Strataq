@@ -95,8 +95,8 @@ __device__ void wait_number(const uint32_t* number, uint32_t seq) {
 __device__ void wait_answer(const LaneSlot& s, uint32_t seq) { wait_number(s.done_seq, seq); }
 
 /// Adds the sums `sum` of the tokens that `has` marks to their rows of `out`, 4 floats a thread at a time.  `marks`:
-/// room for kMarks tokens in shared memory: each mark crosses PCIe once (read again for every 4 floats, those of 8 tokens
-/// took an RTX 3080 70 us, longer than all the rest).
+/// room for kMarks tokens in shared memory, so that each mark crosses PCIe once: reading 4,096 of them takes an RTX
+/// 3080 70 us, longer than all the rest.
 __device__ void add_sums(const int32_t* has, const float* sum, float* out, size_t ldo, int T, int dim, int* marks) {
     const int per = dim / 4;
     for (int first = 0; first < T; first += kMarks) {

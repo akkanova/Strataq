@@ -138,6 +138,9 @@ struct PagedModelFacts {
     /// the adaptive tier (the old engine's --adapt-every, --adapt-swaps, --adapt-min-gain and --adapt-decay, a factor
     /// per 4 decode steps)
     int adapt_every = 4, adapt_swaps = 0;
+    /// adapt_every for the rounds that run beside propose, which nothing waits for (adapts_beside_guessing); 0: the
+    /// same
+    int adapt_every_beside = 0;
     float adapt_min_gain = 0, adapt_decay = 1;
     uint64_t row_bytes = 0;                 ///< the bytes of one row's hidden state, which a hop carries each way
     /// the ms the CPU takes for one routed expert of a decode step, against which a hop to another card is weighed

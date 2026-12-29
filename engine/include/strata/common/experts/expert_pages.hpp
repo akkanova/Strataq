@@ -66,6 +66,9 @@ public:
         /// replacement), so that the engine can first end the queued copies that read or write pages; may be empty.
         /// `gone`: the expert in them; layer -1: any pages.
         std::function<void(ExpertKey gone)> before_reuse;
+        /// Tells whether another pool that shares the model's experts with this one holds an expert or has pages for
+        /// it: `admit`, `claim` and `refill` then leave it out, so that no expert is in both; may be empty.
+        std::function<bool(ExpertKey key)> is_elsewhere;
     };
 
     /// Makes the pool over `cache`'s arena (open, with uniform slots of the page size and no expert yet), which is
@@ -204,6 +207,7 @@ private:
     int32_t take_pages(ExpertKey gone, ExpertKey key);
     /// Tells the engine where the claimed expert is, its bytes in place.
     void announce(const Claim& claim);
+    bool is_elsewhere(ExpertKey key) const { return hooks_.is_elsewhere && hooks_.is_elsewhere(key); }
     void before_reuse(ExpertKey gone = {-1, -1}) const {
         if (hooks_.before_reuse)
             hooks_.before_reuse(gone);
