@@ -1,6 +1,7 @@
 # ninfer, Apache License 2.0
 
-`engine/src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh` is adapted from
+`engine/src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh` and `engine/src/models/qwen38/prefill/gdn_prompt.cu` (its
+pipeline of a copying warp and scanning warps) are adapted from
 [ninfer](https://github.com/Neroued/ninfer) by Neroued and the ninfer contributors, through
 [Basalt-Ampere](../basalt-ampere/NOTICE.md), which ported it first:
 

@@ -64,9 +64,11 @@ void gdn_recurrence(float* state, const float* h, const float* gate, const float
 void gdn_recurrence_variant(int variant, float* state, const float* h, const float* gate, const float* beta,
                             const float* z, const float* gamma, float eps, core::GdnOutGate out_gate, float* y,
                             uint16_t* y16, int64_t T, void* stream, int64_t ld16 = 0);
-/// HIP gfx12 only, STRATA_GDN_CHUNKED=1 (STRATA_GDN_FUSE=0 off): gdn_conv + gdn_recurrence on the chunked matrix-core path with
-/// the conv output kept as FP16 in `hbuf` (the FP32 h buffer of gdn_conv, reused).  Returns false, having launched nothing, when
-/// it does not apply (not gfx12, short prompt, unaligned stride, off): the caller then calls the two.
+/// gdn_conv + gdn_recurrence in one, on the matrix or tensor cores, with `hbuf` (the FP32 h buffer of gdn_conv, T x C) as
+/// scratch.  Returns false, having launched nothing, when it does not apply: the caller then calls the two.
+///   HIP: gfx12 with STRATA_GDN_CHUNKED=1 (STRATA_GDN_FUSE=0 off), but for short prompts and unaligned strides.
+///   CUDA (gdn_prompt.cu): compute capability 8.6 with 32 value heads (Qwen4-35B-A3B) from 128 tokens on; any 8.0 and
+///   later with STRATA_GDN_FUSED=1; never with 0.
 bool gdn_conv_recurrence_fused(float* history, const float* qkv, const float* conv_w, float* hbuf, float* state, const float* gate,
                                const float* beta, const float* z, const float* gamma, float eps, float l2eps,
                                core::GdnOutGate out_gate, float* y, uint16_t* y16, int64_t T, void* stream,

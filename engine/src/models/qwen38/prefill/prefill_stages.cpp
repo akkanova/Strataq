@@ -308,12 +308,9 @@ bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_
         float *h = m.hbuf + t0 * C, *y = m.y + t0 * ZV;
         uint16_t* y_h = m.y_h + t0 * ld_out;
         pt.mark(kPfGdnConv, cs);
-        bool fused_gdn = false;
-#if defined(STRATA_USE_HIP)
-        fused_gdn = gdn_conv_recurrence_fused(conv, qkv, (const float*) wc->data, h, state, gate, beta, out_z,
-                                              (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), y, y_h, n, cs,
-                                              ld_y);
-#endif
+        const bool fused_gdn = gdn_conv_recurrence_fused(conv, qkv, (const float*) wc->data, h, state, gate, beta,
+                                                         out_z, (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), y,
+                                                         y_h, n, cs, ld_y);
         if (!fused_gdn)
             gdn_conv(conv, qkv, (const float*) wc->data, h, n, EPS, cs);
         pt.mark(kPfGdnRec, cs);

@@ -345,6 +345,8 @@ constexpr SettingInfo kSettings[] = {
      "Picks the pipelined delta-net recurrence variant (2 = 2-column). Per-card defaults set 2 for gfx12."},
     {"gdn-split", Switch, Qwen38, Default,
      "Uses split delta-net kernels that hold more tokens per thread. Per-card defaults turn it on for gfx1151."},
+    {"gdn-fused", Switch, Qwen38, Default,
+     "Runs a prompt's delta-net convolution, scan and norm in one tensor-core pass. On: Qwen4-35B-A3B on sm_86."},
     {"gdn-tc", Switch, Qwen38, Default,
      "Runs the chunked delta-net scan on tensor cores for long prompt chunks. On by default for Linux CUDA."},
     {"gfx12-ring", Switch, Qwen38, OptIn,

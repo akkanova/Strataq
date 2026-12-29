@@ -357,6 +357,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # Qwen's prompt path
   add_library(strata_prefill STATIC src/models/qwen38/prefill/kernels.cu
                                     src/models/qwen38/prefill/gdn_kernels.cu
+                                    src/models/qwen38/prefill/gdn_prompt.cu
                                     src/models/qwen38/prefill/prefill.cpp src/models/qwen38/prefill/prefill_run.cpp
                                     src/models/qwen38/prefill/prefill_layer_major.cpp
                                     src/models/qwen38/prefill/prefill_stages.cpp)
