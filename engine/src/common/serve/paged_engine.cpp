@@ -118,12 +118,12 @@ PagedEngine::PagedEngine(PagedModel& model, PagedCards& cards, strata::core::Ram
         card.experts.set_hooks(std::move(hooks));
     }
     move_streams_.assign(cards_.size(), nullptr);
+    routed_held_.assign(cards_.size(), 0);
     ram_.set_before_reuse([this] { wait_ram_readers(); });
     ram_.set_gpu_check([this](strata::core::ExpertKey k) { return is_ram_copy_spare(k); });
     model_.while_guessing = [this] {
         const double before = pages_ms_;
-        std::string err;
-        (void) adapt_if_due(err);   // (the step's run tells)
+        adapt_while_guessing();
         draft_ms_ -= pages_ms_ - before;   // (propose's time includes it)
     };
 }
@@ -265,7 +265,7 @@ int PagedEngine::serve() {
 
 bool PagedEngine::run_step() {
     return fatal_error_.empty() && admit_pending_request() &&
-           (is_decoding() ? decode_step() : !filling_since_ || fill_experts());
+           (is_decoding() ? decode_step() : !filling_since_ || fill_experts(true));
 }
 
 bool PagedEngine::run_command(Command& command) {
@@ -719,6 +719,7 @@ bool PagedEngine::decode_step() {
     strata::kernels::set_routing_counting(true);   // (a step's routing is done when it returns: its picks are known)
     const bool ran = (!publishes_each_step() || publish_residency(err)) && step_.run(active, err);
     strata::kernels::set_routing_counting(false);
+    adapt_thread_.wait();   // (a step may end without running any rows)
     if (!ran) {
         print_error_or_exit(err);
         return false;
@@ -730,7 +731,7 @@ bool PagedEngine::decode_step() {
             continue;
         ++routed;
         if (PagedCard* const holder = find_holder(i, residency))
-            ++holder->experts.traffic().hits;
+            ++holder->experts.traffic().hits, ++routed_held_[holder->index];
         else
             ++get_card_of((int64_t) i / facts_.n_expert).experts.traffic().misses;
     }
@@ -772,9 +773,13 @@ bool PagedEngine::decode_step() {
             say("%lld of %lld guesses right (%.0f%%) over %lld tokens\n", (long long) d.guessed_right,
                 (long long) d.guessed, 100.0 * (double) d.guessed_right / (double) d.guessed, (long long) d.produced);
         if (routed_steps_ > 0) {
-            say("%lld decode steps of %lld rows in all routed to %lld experts (each counted once a step)\n",
-                (long long) routed_steps_, (long long) routed_rows_, (long long) routed_experts_);
+            std::string held;
+            for (const PagedCard& card : cards_)
+                held += (held.empty() ? "" : ", ") + card.id + " held " + std::to_string(routed_held_[card.index]);
+            say("%lld decode steps of %lld rows in all routed to %lld experts (each counted once a step); %s\n",
+                (long long) routed_steps_, (long long) routed_rows_, (long long) routed_experts_, held.c_str());
             routed_steps_ = routed_rows_ = routed_experts_ = 0;
+            routed_held_.assign(cards_.size(), 0);
         }
         if (swapped_ > 0 || copy_back_ms_ > 0) {
             say("%lld experts moved into the GPU's pool (%.0f ms in all); %lld it evicted copied back to RAM (%.1f "
@@ -793,9 +798,9 @@ bool PagedEngine::decode_step() {
     strata::core::progress_beat();
     if (!steer_drafter(written))
         return false;
-    adapt_due_ = facts_.adapts_while_guessing && is_model_drafting() && !filling_since_;
+    adapt_due_ = can_adapt_later();
     const bool ok = time_step_if(settings_.step_profile, pages_ms_,
-        [&] { return (adapt_due_ || adapt_experts()) && (!filling_since_ || fill_experts()) && admit_claims(); });
+        [&] { return (adapt_due_ || adapt_experts()) && (!filling_since_ || fill_experts(false)) && admit_claims(); });
     if (settings_.step_profile)
         say("step-profile rows=%d draft=%.3f verify=%.3f commit=%.3f pages=%.3f total=%.3f ms\n",
             step_rows_, draft_ms_, verify_ms_, commit_ms_, pages_ms_, get_ms_since(started));
@@ -926,7 +931,7 @@ strata::spec::StepModel PagedEngine::get_step_model() {
     };
     model.run = [this](const std::vector<strata::spec::StepRow>& rows, std::vector<int32_t>& picks,
                        std::string& err) {
-        if (!adapt_if_due(err))
+        if (!finish_adapting(err))
             return false;
         count_step_rows(rows);
         std::vector<const std::vector<int32_t>*> histories;

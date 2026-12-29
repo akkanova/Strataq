@@ -2,6 +2,7 @@
 #pragma once
 
 #include "strata/common/serve/paged_engine.hpp"
+#include "strata/base/platform/job_thread.hpp"
 #include "strata/base/settings.hpp"
 
 #include "strata/base/gpu/memory_info.hpp"
@@ -59,8 +60,8 @@ using Clock = std::chrono::steady_clock;
 constexpr uint64_t kEveryStepFreeBytes = 1ull << 30;
 /// The decode steps from one time that the adaptive tier tells the pools which experts the last step used to the next.
 /// The pools need it only to choose what a growing conversation evicts, and it takes 1.1 ms (620 experts of Mistral 5
-/// Nano, Ryzen 9 5900XT).
-constexpr int64_t kNoteUsesEvery = 4;
+/// Nano, Ryzen 9 5900XT) to 4 ms (1,390 of Qwen4-35B-A3B).
+constexpr int64_t kNoteUsesEvery = 16;
 /// The RAM (and Windows commit room) that the RAM's pool leaves free when it grows, for the engine's later
 /// allocations and for other programs.  A guess, not a measurement: a start that left 0.8 GiB of the commit limit
 /// served, and one that left 0.1 GiB failed on its next allocation.
@@ -269,9 +270,13 @@ private:
     /// where a hop beats the CPU (is_hop_wanted).  The experts it no longer holds leave now; the start-up fill brings
     /// in the others while it runs.
     void place_card_experts(bool lend);
-    /// Places the sorted `experts` on the GPUs, then `ram` in RAM, as many as fit. RAM first makes room for experts
-    /// no GPU holds. Lent experts count as held on a GPU. Each pool keeps only its list until null restores its usual
-    /// ranking (pinned_, ram_placed_). Returns false (and `err`) when an expert failed to load.
+    /// Chooses the card for each expert of `ranking` that fits (place_experts) and sets holder_ to it; with `lend` off
+    /// or while the cards lend nothing, an empty choice: each card's layers' experts are its own.
+    strata::core::ExpertPlacement spread_experts(const std::vector<strata::core::ExpertKey>& ranking, bool lend);
+    /// Places the sorted `experts` on the GPUs, lending those that their own card has no room for, then `ram` in RAM,
+    /// as many as fit. RAM first makes room for experts no GPU holds. Lent experts count as held on a GPU. Each pool
+    /// keeps only its list until null restores its usual ranking (pinned_, ram_placed_). Returns false (and `err`) when
+    /// an expert failed to load.
     bool pin_experts(const std::vector<strata::core::ExpertKey>* experts,
                      const std::vector<strata::core::ExpertKey>* ram, std::string& err);
     /// Fills the pools with the experts pin_experts gave them, until none can take more, and publishes where they are;
@@ -292,6 +297,9 @@ private:
     bool is_hop_wanted(const PagedCard& holder) const;
     /// Gets the layer cut: the first layer of each card after the first.
     std::vector<int64_t> get_cut() const;
+    /// Gets the cut for a pause file, which has a section for each card that runs layers and none for one that only
+    /// lends experts: so one GPU, with or without lenders, reads the other's files.
+    std::vector<int64_t> get_saved_cut() const;
     /// Applies the shared GPU allowance, per-conversation ceiling and pools' token minimum, pausing GPU state that
     /// exceeds them. The RAM pause allowance also follows `max`. Gets why it could not apply, or an empty string.
     std::string set_token_limits(int64_t min, int64_t max, int64_t context);
@@ -479,7 +487,7 @@ private:
     std::vector<strata::core::PauseSection> get_gpu_sections(const Held& h) const;
     /// Gets where the pages of the conversation paused in the RAM's pool as `serial` are, per card at the layer cut.
     std::vector<strata::core::PauseSection> get_ram_sections(uint64_t serial) const;
-    /// Writes the paused conversation at its saved layer cut, with one section per card.
+    /// Writes the paused conversation at its saved layer cut, with one section per card that runs layers.
     /// Returns false with `err` when fingerprinting or writing fails.
     bool save_pause_file(const Paused& p, const std::string& path,
                          const std::vector<strata::core::PauseSection>& sections, std::string& err);
@@ -494,9 +502,16 @@ private:
     /// layer when they beat it by --adapt-min-gain routings.  The routing counts then decay by
     /// settings_.popularity_decay per step.  False (ERR printed) when a copy failed.
     bool adapt_experts();
-    /// Runs the round that decode_step left for the next step (PagedModelFacts::adapts_while_guessing), if any; false
-    /// (and `err`) when it or an earlier one failed.
-    bool adapt_if_due(std::string& err);
+    /// Tells whether the adaptive tier's round after this step waits for the next one's guesses (adapt_while_guessing).
+    bool can_adapt_later() const;
+    /// Runs or, with PagedModelFacts::adapts_beside_guessing, starts the round that decode_step left for the next step,
+    /// if any: the model calls it (PagedModel::while_guessing).
+    void adapt_while_guessing();
+    /// Runs the round that decode_step left for the next step if no guess did, or waits for its end; false (and `err`)
+    /// when it or an earlier one failed.
+    bool finish_adapting(std::string& err);
+    /// Runs the round left for the next step.
+    void adapt_late();
     /// Gets the swaps a round would make between the experts without a slot in `slots` (per layer * n_expert + expert)
     /// and those with one, by the model's facts: choose_expert_swaps or, at most `most`, choose_swaps_across_layers.
     std::vector<strata::core::ExpertSwap> choose_swaps(
@@ -543,10 +558,10 @@ private:
     /// Waits for the move streams' copies while any may read the RAM's pool (RamExperts::set_before_reuse); called
     /// from any thread that changes the RAM's pool.
     void wait_ram_readers();
-    /// Loads a batch of the start-up fill (fill_round), or waits until pages open to its experts.  The serve loop runs
-    /// it between requests, and decode_step after each step, while the fill runs.  False on a load or residency
-    /// upload failure (reported on stderr).
-    bool fill_experts();
+    /// Loads a batch of the start-up fill (fill_round), or with `waits` waits until pages open to its experts.  The
+    /// serve loop runs it between requests, and decode_step after each step (without waiting: that stopped answers for
+    /// 1.4 s after each prompt), while the fill runs.  False on a load or residency upload failure (reported on stderr).
+    bool fill_experts(bool waits);
     /// Runs fill batches until no more experts can load immediately.  read_prompt uses it before non-final chunks
     /// to avoid repeated SSD reads, while one-chunk prompts can start immediately.  Ends early when `should_stop`.
     /// False on a load or residency upload failure (reported on stderr).
@@ -699,7 +714,8 @@ private:
     /// The tokens written since steer_drafter's last switch while is_drafter_wanted disagreed with
     /// settings_.drafter, and the count at which it switches
     int64_t drafter_disagreed_ = 0, drafter_switch_at_ = kAutoDrafterDebounceTokens;
-    bool adapt_due_ = false;           ///< the last step's round waits for the next step (adapt_if_due)
+    bool adapt_due_ = false;           ///< the last step's round waits for the next step (can_adapt_later)
+    strata::platform::JobThread adapt_thread_;   ///< runs it with PagedModelFacts::adapts_beside_guessing
     bool adapt_failed_ = false;        ///< such a round failed
     int64_t adapted_at_ = 0;           ///< steps_ at adapt_experts' last round
     int64_t noted_at_ = 0;             ///< steps_ when adapt_experts last told the pools which experts were used
@@ -754,6 +770,7 @@ private:
     /// Since the last report: the decode steps that routed on the CPU's side (not every expert on the GPU), their
     /// rows, and the experts they routed to, each counted once a step (docs/ENGINE_NOTES.md, rows per step)
     int64_t routed_steps_ = 0, routed_rows_ = 0, routed_experts_ = 0;
+    std::vector<int64_t> routed_held_;   ///< per card, those of the experts that its pool held
     /// Totals since the engine started, which the status line reports (add_totals reads them on its thread).
     /// Counters are individually atomic; a sample can straddle a step's updates.
     struct LiveTotals {

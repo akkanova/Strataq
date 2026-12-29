@@ -7,6 +7,8 @@
 // and its side of the engine's model interface (strata/common/serve/paged_model.hpp).
 #include "strata/models/qwen38/paged_model.hpp"
 
+#include "strata/base/gpu/device.hpp"
+#include "strata/base/gpu/memory_info.hpp"
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/gfx_arch.hpp"
 #include "strata/common/artifact/gguf_reader.hpp"
@@ -14,6 +16,7 @@
 #include "strata/base/gpu/runtime.hpp"
 #include "strata/base/gpu/traffic.hpp"
 #include "strata/models/common/card_stage.hpp"
+#include "strata/models/common/empty_part.hpp"
 #include "strata/models/common/prompt_images.hpp"
 #include "strata/models/common/read_number_tokens.hpp"
 #include "strata/common/experts/card_rules.hpp"
@@ -40,6 +43,7 @@
 #include "strata/models/qwen38/conversation_pages.hpp"
 #include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "strata/models/qwen38/kernels/verify_kernels.hpp"
+#include "strata/models/qwen38/lent_window.hpp"
 #include "strata/models/qwen38/model.hpp"
 #include "strata/models/qwen38/options.hpp"
 #include "strata/models/qwen38/session_identity.hpp"
@@ -179,20 +183,25 @@ struct Part final : strata::serve::PagedPart {
 /// Gets the Part a PagedPart of this model is.
 Part& get_part(strata::serve::PagedPart& part) { return static_cast<Part&>(part); }
 
+/// The GPUs that lend experts to the one that runs the model (take_lenders), in the order of the engine's cards.
+using Lenders = std::deque<LentWindow>;
+
 /// Qwen3.8 for the paged engine: the Model and its Conversation (card 0's prompt path and verify windows), the cards'
-/// stages, the layer split's CPU routing and the MTP drafter.
+/// stages, the layer split's CPU routing and the MTP drafter.  GPUs that only lend experts to one that runs every layer
+/// come first among the engine's cards and have no ModelCard: "card k" below is the k-th that runs layers.
 class PagedQwen final : public strata::models::CardPipelineModel {
 public:
     /// `drafter`: null when drafting is off; `sessions`: the conversations the engine holds (its batch slots and
     /// "main").
-    PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, SplitDrive& split,
+    PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, Lenders& lent,
+              SplitDrive& split,
               const strata::core::RamExperts& ram, const strata::core::ExpertFiles& files,
               ConversationDrafter* drafter, int sessions, int prompt_rows);
 
     bool prepare_images(const strata::serve::Command& request, const std::vector<int64_t>& ids,
                         std::vector<strata::core::ConversationImageKey>& images, std::string& err) override;
     void attach_images(const PagedParts& parts) override {
-        Part& lead = get_part(*parts.front());
+        Part& lead = get_lead(parts);
         lead.image_positions = std::move(pending_positions_);
         lead.image_table_ready = false;
     }
@@ -213,7 +222,10 @@ public:
     strata::core::RegionSpan get_gpu_span(const PagedCard& card) const override;
     strata::core::RegionSpan get_ram_span(int64_t lb, int64_t le) const override;
     bool attach_hop(PagedCard& card, std::string& err) override;
-    void set_hop_holders(const int32_t* holder) override { split_.holder = holder; }
+    void set_hop_holders(const int32_t* holder) override {
+        if (lent_.empty())   // (a lender finds its experts itself)
+            split_.holder = holder;
+    }
     void report_hops() const override;
     void start_request(int session, const strata::serve::RequestStart& r) override;
     bool save_state(const PagedParts& parts, std::vector<uint8_t>& state, std::string& err) const override;
@@ -223,11 +235,11 @@ public:
     bool keep_restore_point(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens, bool shared,
                             std::string& err) override;
     bool keeps_checkpoints(const PagedParts& parts) const override {
-        return get_part(*parts.front()).checkpoint_enabled;
+        return get_lead(parts).checkpoint_enabled;
     }
     std::vector<int64_t> get_rewind_points(const PagedParts& parts) const override;
     uint64_t get_host_state_bytes(const PagedParts& parts) const override {
-        const auto& checks = get_part(*parts.front()).checks;
+        const auto& checks = get_lead(parts).checks;
         uint64_t bytes = checks.capacity() * sizeof(Checkpoint);
         for (const auto& checkpoint : checks)
             bytes += strata::core::get_owned_vector_bytes(checkpoint.state) +
@@ -282,6 +294,7 @@ public:
             return false;
         }
         const bool ok = run_rows(rows, histories_, picks, err);
+        count_draft_uses();
         conv_.ver.set_early_next({});
         if (!ok)
             return false;
@@ -321,13 +334,27 @@ public:
     void end_request() override;
 
 private:
+    /// Tells whether `card` runs no layers, but computes experts of the others'.
+    bool is_lender(const PagedCard& card) const { return card.index < lent_.size(); }
+    /// Gets which of `cards_` is `card`, which is no lender; and the engine's card of cards_[k].
+    size_t get_model_index(const PagedCard& card) const { return card.index - lent_.size(); }
+    PagedCard& get_paged_card(size_t k) const { return pcards_[lent_.size() + k]; }
+    /// Tells whether a lender holds expert `i` (layer * n_expert + expert).
+    bool is_lent(size_t i) const {
+        return std::any_of(pcards_.begin(), pcards_.begin() + (ptrdiff_t) lent_.size(), [i](const PagedCard& c) {
+            return i < c.lent.size() && c.lent[i] != strata::core::kNotResident;
+        });
+    }
+    /// Gets a conversation's part on card `k`, and on the first one, which owns its host checkpoints.
+    Part& get_card_part(const PagedParts& parts, size_t k) const { return get_part(*parts[lent_.size() + k]); }
+    Part& get_lead(const PagedParts& parts) const { return get_card_part(parts, 0); }
     /// One card's part of the state a restore point keeps, taken while the other cards may be at other positions.
     struct PartState {
         int64_t at = -1;                ///< the tokens the card had read when it was taken
         std::vector<uint8_t> unpaged;   ///< what conversation_unpaged_save copies
         std::vector<uint8_t> gdn;       ///< the card's GDN rows
     };
-    /// Saved states of the parts in the order of `parts`; null where a part's live state is to be read.
+    /// Saved states of the cards' parts; null where a part's live state is to be read.
     using PartStates = std::vector<const PartState*>;
     /// Copies card part `p`'s share of the state to `out`. Synchronizes its device.
     bool save_part_state(const Part& p, int64_t at, PartState& out, std::string& err) const;
@@ -408,6 +435,7 @@ private:
     Conversation& conv_;   ///< card 0's prompt path and verify windows, shared by every conversation
     PagedCards& pcards_;
     ModelCards& cards_;
+    Lenders& lent_;
     SplitDrive& split_;
     const strata::core::RamExperts& ram_;
     const strata::core::ExpertFiles& files_;   ///< the experts on the SSD, which the RAM's pool reads through
@@ -419,6 +447,11 @@ private:
     const int prompt_rows_; ///< The legacy verify width used for short prompt reads.
     uint64_t checkpoint_clock_ = 0; ///< Monotonic recency across active and restored chains.
     std::vector<int32_t> picks_;       ///< the last step's token after each row, for the drafter
+    /// The experts that guesses routed to since count_draft_uses.  The adaptive tier's round changes the use counts
+    /// while propose runs.
+    std::vector<int32_t> draft_routes_;
+    /// Counts them as the model's own, so that the adaptive tier brings in the popular ones.
+    void count_draft_uses();
     std::vector<const std::vector<int32_t>*> histories_; ///< consumed tokens for the current step
     std::vector<int> history_lengths_; ///< each session's penalty window
     strata::qwen38::PcieAuto pcie_auto_;   ///< refines the cards' PCIe shares in the first decode windows
@@ -441,6 +474,8 @@ private:
     mutable bool layer_dense_ok_ = true;
 };
 
+std::vector<int> take_lenders(Options& o, PagedSettings& s);
+void choose_adaption(Options& o);
 std::string get_split_hop_refusal(const Options& o);
 std::string get_default_split_refusal(const Options& o);
 std::vector<uint64_t> get_blob_bytes(const Model& m, bool drafter);
@@ -451,11 +486,12 @@ int64_t get_pool_max_experts(const Model& m);
 PagedCard& add_card(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, GpuStage* stage);
 bool open_pages(Model& m, PagedCard& card, ModelCard& mc, const PagedSettings& s, int64_t max_experts,
                 std::string& err);
+bool open_lender(Model& m, PagedCards& cards, LentWindow& lent, int device, const PagedSettings& s, std::string& err);
 bool open_files(Model& m, strata::core::ExpertFiles& files, std::string& err);
 bool open_ram(Model& m, PagedCards& cards, const ModelCards& model_cards, const PagedSettings& s,
               strata::core::ExpertFiles& files, strata::core::RamExperts& ram, std::string& err);
-bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, SplitDrive& split,
-                     int handoff_rows, std::string& err);
+bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, Lenders& lent,
+                     SplitDrive& split, int handoff_rows, std::string& err);
 void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split);
 /// Tells whether card k's verify windows plan its experts on the GPU (Verifier::set_gpu_plan): always in
 /// gpu-experts-only mode; on one card (`split` null) as the setting gpu-expert-plan says (by default not on an
@@ -497,6 +533,8 @@ int run_paged_engine(int argc, char** argv) {
                                          !o.mtp.empty() && settings.step.lookahead != 0 && !o.vision &&
                                              o.layer_split.empty() &&
                                              strata::settings().is_on("early-launch", true));
+    const std::vector<int> lenders = take_lenders(o, settings);
+    choose_adaption(o);
     // (the load may turn "auto" in `o` into the numbers it chose)
     const std::string layer_split = o.layer_split;
     prime_gpu_queues();
@@ -556,9 +594,13 @@ int run_paged_engine(int argc, char** argv) {
     Conversation conv;
     PagedCards cards;
     ModelCards model_cards;
+    Lenders lent;
     m.open_expert_pages = [&](int64_t max_experts, std::string& err) {
+        for (const int device : lenders)
+            if (!open_lender(m, cards, lent.emplace_back(), device, settings, err))
+                return false;
         PagedCard& card = add_card(m, conv, cards, model_cards, nullptr);
-        return open_pages(m, card, model_cards[card.index], settings,
+        return open_pages(m, card, model_cards.back(), settings,
                           m.auto_cache ? get_pool_max_experts(m) : max_experts, err);
     };
     m.open_stage_pages = [&](GpuStage& st, std::string& err) {
@@ -585,7 +627,7 @@ int run_paged_engine(int argc, char** argv) {
     // the GPU's own plan reads its share of the missing experts through the table (one card; a layer split's cards
     // use the host's plan, but in gpu-experts-only mode)
     for (size_t k = 0; (settings.gpu_experts_only || model_cards.size() == 1) && k < model_cards.size(); ++k) {
-        const strata::core::OnDevice on(cards[k].dev);
+        const strata::core::OnDevice on(cards[lent.size() + k].dev);
         ModelCard& mc = model_cards[k];
         mc.d_host = static_cast<unsigned long long*>(
             strata::core::gpu_alloc_zeroed((size_t) (m.g.n_layers * m.g.n_expert) * sizeof(unsigned long long)));
@@ -628,7 +670,7 @@ int run_paged_engine(int argc, char** argv) {
     } lane_stop{m};
     // Live grouping needs up to kVerifyMaxT groups, each starting at group * kVerifyMaxT in the hand-offs.
     const int handoff_rows = strata::kernels::kVerifyMaxT * strata::kernels::kVerifyMaxT;
-    if (!init_card_paths(m, conv, cards, model_cards, split, handoff_rows, err)) {
+    if (!init_card_paths(m, conv, cards, model_cards, lent, split, handoff_rows, err)) {
         std::fprintf(stderr, "error: strata-qwen4: %s\n", err.c_str());
         return 1;
     }
@@ -640,7 +682,7 @@ int run_paged_engine(int argc, char** argv) {
     if (drafting || model_cards.size() > 1)
         for (const ModelCard& mc : model_cards)
             mc.ver->set_batch_graph_limit(kWindowGraphs);
-    PagedQwen model(m, conv, cards, model_cards, split, ram, files, drafting ? &drafter : nullptr, slots,
+    PagedQwen model(m, conv, cards, model_cards, lent, split, ram, files, drafting ? &drafter : nullptr, slots,
                     window_rows.total);
     model.facts.layer_split = layer_split;
     // (loaded for the pool's layout of the drafter's K/V, and its experts ranked; may be switched on later)
@@ -659,10 +701,10 @@ int run_paged_engine(int argc, char** argv) {
 
 namespace {
 
-PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards,
+PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, Lenders& lent,
                      SplitDrive& split, const strata::core::RamExperts& ram, const strata::core::ExpertFiles& files,
                      ConversationDrafter* drafter, int sessions, int prompt_rows)
-    : m_(m), conv_(conv), pcards_(cards), cards_(model_cards), split_(split), ram_(ram), files_(files),
+    : m_(m), conv_(conv), pcards_(cards), cards_(model_cards), lent_(lent), split_(split), ram_(ram), files_(files),
       drafter_(drafter), pool_experts_(m.mtp.get_pool_experts()),
       drafter_bytes_(drafter != nullptr ? m.mtp.vram_bytes() : 0), sessions_(sessions), prompt_rows_(prompt_rows) {
     const Options& o = m.o;
@@ -698,13 +740,16 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     if (drafter != nullptr)
         facts.drafter_expert_bytes = get_drafter_blob_bytes(m) * (uint64_t) m.g.n_expert;
     const int64_t pool_experts = get_pool_max_experts(m);
-    for (size_t i = 0; i < m.profile_all.size() && (int64_t) i < pool_experts; ++i)
-        facts.split_ranking.push_back({m.profile_all[i].first, m.profile_all[i].second});
+    const auto& ranked = lent.empty() ? m.profile_all : m.profile;
+    for (size_t i = 0; i < ranked.size() && (int64_t) i < pool_experts; ++i)
+        facts.split_ranking.push_back({ranked[i].first, ranked[i].second});
     facts.gpu_experts = pool_experts;
     facts.adapt_every = o.adapt_every;
     facts.adapt_swaps = o.adapt_swaps;
     facts.adapt_min_gain = o.adapt_min_gain;
     facts.adapt_decay = o.adapt_decay;
+    facts.adapts_while_guessing = facts.adapts_beside_guessing = o.adapts_beside_drafts && cards_.size() == 1;
+    facts.adapts_lent_experts = !lent.empty();
     facts.row_bytes = (uint64_t) m.g.n_embd * sizeof(float);
     facts.cpu_expert_ms = kCpuExpertMs;
     const bool cards_refined = model_cards.size() == 1 || pcie_auto_split_ok();
@@ -735,7 +780,9 @@ void PagedQwen::apply_plan_settings() {
     }
     for (size_t k = 0; k < cards_.size(); ++k) {
         strata::core::Verifier& ver = *cards_[k].ver;
-        ver.set_gpu_plan(is_gpu_plan_chosen(cards_.size() > 1 ? &split_ : nullptr, k, ver.device()));
+        // (the pool's plan knows no lenders: the CPU would compute their experts too)
+        ver.set_gpu_plan(!lent_.empty() ||
+                         is_gpu_plan_chosen(cards_.size() > 1 ? &split_ : nullptr, k, ver.device()));
         ver.set_ram_share(every_miss_ ? 256 : m_.drive.d.pcie_num);
     }
 }
@@ -761,13 +808,19 @@ void PagedQwen::refine_pcie_shares() {
         stage->pcie_frac = get_pcie_share(stage->link_gbps, rate);
         split_.pcie_num[k] = get_pcie_num(stage->pcie_frac);
         std::fprintf(stderr, "%s: PCIe share: %s (link %.1f GB/s) -> pcie_frac %.2f\n", kProgram.c_str(),
-                     pcards_[k].id.c_str(), stage->link_gbps, stage->pcie_frac);
+                     get_paged_card(k).id.c_str(), stage->link_gbps, stage->pcie_frac);
     }
 }
 
 PagedParts PagedQwen::make_parts(PagedCard& card, size_t first, size_t count, std::string& err) {
     using namespace strata::core;
-    ModelCard& mc = cards_[card.index];
+    if (is_lender(card)) {
+        PagedParts empty;
+        while (empty.size() < count)
+            empty.push_back(std::make_unique<strata::models::EmptyPart>());
+        return empty;
+    }
+    ModelCard& mc = cards_[get_model_index(card)];
     const OnDevice on(card.dev);
     // every session on the card reads the engine's own session's rope table there
     const QsaState* rope = &mc.own->qsa_states[mc.own->qsa_primary()];
@@ -776,7 +829,7 @@ PagedParts PagedQwen::make_parts(PagedCard& card, size_t first, size_t count, st
     if (first == 0 && !mc.ver->init_slots(std::vector<SessionState*>((size_t) sessions_, mc.own), err))
         return {};
     image_tables_.resize(cards_.size());
-    auto& image_tables = image_tables_[card.index];
+    auto& image_tables = image_tables_[get_model_index(card)];
     PagedParts parts;
     for (size_t i = 0; i < count; ++i) {
         auto part = std::make_unique<Part>(m_, mc, card.dev);
@@ -805,7 +858,7 @@ PagedParts PagedQwen::make_parts(PagedCard& card, size_t first, size_t count, st
         ple.hist = part->ss.ple_hist;
         session_zero(part->ss, m_.g, nullptr, mc.cs);
         mc.ver->bind_slot((int) (first + i), &part->ss);
-        if (card.index == 0)
+        if (get_model_index(card) == 0)
             leads_.push_back(part.get());
         parts.push_back(std::move(part));
     }
@@ -864,6 +917,10 @@ bool is_drafting(const Model& m) {
 /// of the last layers puts the drafter's experts first while it is on (is_drafting), each beyond `max_experts`.
 std::vector<strata::core::ExpertKey> get_card_ranking(const Model& m, int64_t lb, int64_t le, int64_t& max_experts) {
     std::vector<strata::core::ExpertKey> ranking;
+    if (lb == le) {   // (a card that only lends experts)
+        max_experts = 0;
+        return ranking;
+    }
     if (le == m.g.n_layers && is_drafting(m))
         for (int32_t e = 0; e < (int32_t) m.g.n_expert; ++e)
             ranking.push_back({(int32_t) m.g.n_layers, e});
@@ -926,24 +983,28 @@ strata::serve::PromptBuffers get_prompt_bytes(const Model& m, const ModelCard& m
 /// Gives card `k` its layers in its prompt path and verify windows (PagedCard::lb and le), as their stage of the layer
 /// split, handing their rows on to the next card's.
 void set_stage(const PagedCards& cards, const ModelCards& model_cards, size_t k) {
-    const PagedCard& card = cards[k];
+    const PagedCard& card = cards[cards.size() - model_cards.size() + k];
     const ModelCard& mc = model_cards[k];
-    const bool last = k + 1 == cards.size();
+    const bool last = k + 1 == model_cards.size();
     mc.sp->set_stage(card.lb, card.le, last ? nullptr : model_cards[k + 1].sp);
     mc.ver->set_stage(card.lb, card.le, mc.hand_in, mc.hand_out);
 }
 
 bool PagedQwen::get_card_layout(const PagedCard& card, int64_t lb, int64_t le, strata::core::StateLayout& layout,
                                 std::string& err) const {
-    return qwen38::get_card_layout(m_, card, cards_[card.index], lb, le, layout, err);
+    if (is_lender(card)) {
+        layout = strata::models::EmptyPart::get_layout();
+        return true;
+    }
+    return qwen38::get_card_layout(m_, card, cards_[get_model_index(card)], lb, le, layout, err);
 }
 
 uint64_t PagedQwen::get_gpu_keep(const PagedCard& card) const {
-    return qwen38::get_gpu_keep(m_, cards_[card.index], true);
+    return is_lender(card) ? 0 : qwen38::get_gpu_keep(m_, cards_[get_model_index(card)], true);
 }
 
 uint64_t PagedQwen::get_drafter_weight_bytes(const PagedCard& card) const {
-    return has_drafter(m_, cards_[card.index]) ? drafter_bytes_ : 0;
+    return !is_lender(card) && has_drafter(m_, cards_[get_model_index(card)]) ? drafter_bytes_ : 0;
 }
 
 std::vector<strata::core::ExpertKey> PagedQwen::get_card_ranking(int64_t lb, int64_t le, int64_t& max_experts) const {
@@ -952,16 +1013,28 @@ std::vector<strata::core::ExpertKey> PagedQwen::get_card_ranking(int64_t lb, int
 
 bool PagedQwen::publish_residency(const PagedCard& card, const std::vector<const uint8_t*>& host,
                                   std::string& err) {
+    if (is_lender(card)) {
+        std::vector<const uint8_t*> at(card.lent.size());
+        for (size_t i = 0; i < at.size(); ++i)
+            if (card.lent[i] != strata::core::kNotResident)
+                at[i] = card.experts.pool().page_address((strata::core::PageId) card.lent[i]);
+        return lent_[card.index].set_addresses(std::move(at), err);
+    }
+    // (a GPU whose lenders have an expert that it lacks does not miss it; the lenders were told first)
+    std::vector<int32_t> slots = m_.host_res;
+    for (size_t i = 0; i < slots.size() && !lent_.empty(); ++i)
+        if (slots[i] == strata::core::kNotResident && is_lent(i))
+            slots[i] = strata::kernels::kOnHelper;
     const strata::core::OnDevice on(card.dev);
-    if (const cudaError_t e = m_.put_residency(cards_[card.index].d_res); e != cudaSuccess) {
+    if (const cudaError_t e = m_.put_residency(cards_[get_model_index(card)].d_res, slots); e != cudaSuccess) {
         err = "the expert residency table of " + card.id + ": " + cudaGetErrorString(e);
         return false;
     }
-    if (unsigned long long* d_host = cards_[card.index].d_host) {
+    if (unsigned long long* d_host = cards_[get_model_index(card)].d_host) {
         const int64_t ne = m_.g.n_expert;
         std::vector<unsigned long long> at((size_t) (m_.g.n_layers * ne), 0);
         for (size_t i = (size_t) (card.lb * ne); i < (size_t) (card.le * ne) && i < host.size(); ++i)
-            at[i] = (unsigned long long) host[i];
+            at[i] = is_lent(i) ? 0 : (unsigned long long) host[i];
         // waits for its own DMA as put_residency does: the windows' non-blocking streams would not wait for it
         if (!strata::core::gpu_copy(d_host, at.data(), at.size() * sizeof at[0]) ||
             gpu::synchronize_stream(nullptr) != cudaSuccess) {
@@ -975,7 +1048,7 @@ bool PagedQwen::publish_residency(const PagedCard& card, const std::vector<const
     const bool lacking = !m_.drive.d.usage.empty() &&
                          std::any_of(m_.host_res.begin() + card.lb * ne, m_.host_res.begin() + card.le * ne,
                                      [](int32_t slot) { return slot < 0; });
-    auto& on_routes = cards_[card.index].sp->on_routes;
+    auto& on_routes = cards_[get_model_index(card)].sp->on_routes;
     if (!lacking) {
         on_routes = nullptr;
         return true;
@@ -991,7 +1064,7 @@ bool PagedQwen::publish_residency(const PagedCard& card, const std::vector<const
 }
 
 bool PagedQwen::set_card_layers(const PagedCard& card, std::string& err) {
-    ModelCard& mc = cards_[card.index];
+    ModelCard& mc = cards_[get_model_index(card)];
     if (!mc.ver->drop_batch_graphs(err))
         return false;
     {   // the dense weights follow the layers: those of the layers gained load before the others are freed, so that a
@@ -1020,11 +1093,11 @@ bool PagedQwen::set_card_layers(const PagedCard& card, std::string& err) {
         mc.stage->le = card.le;
     }
     strata::core::session_set_layers(*mc.own, m_.g, card.lb, card.le);
-    set_stage(pcards_, cards_, card.index);
-    split_.end[card.index] = card.le;
+    set_stage(pcards_, cards_, get_model_index(card));
+    split_.end[get_model_index(card)] = card.le;
     m_.split_at.clear();   // (complete once the last card has its layers)
-    for (size_t k = 1; k < pcards_.size(); ++k)
-        m_.split_at.push_back(pcards_[k].lb);
+    for (size_t k = 1; k < cards_.size(); ++k)
+        m_.split_at.push_back(get_paged_card(k).lb);
     return true;
 }
 
@@ -1059,10 +1132,14 @@ bool PagedQwen::can_run_layers(int64_t lb, int64_t le) const {
 }
 
 strata::core::RegionSpan PagedQwen::get_gpu_span(const PagedCard& card) const {
+    if (is_lender(card))
+        return strata::models::EmptyPart::get_span();
     return strata::core::get_packed_span(0, card.experts.pool().layout().regions[0].unit_bytes, 1);
 }
 
 strata::core::RegionSpan PagedQwen::get_ram_span(int64_t lb, int64_t le) const {
+    if (lb == le)
+        return strata::models::EmptyPart::get_span();
     const strata::core::ModelGeometry& g = m_.g;
     const int64_t interval = std::max<int64_t>(g.qsa_interval, 1), q0 = lb / interval, q1 = le / interval;
     const uint64_t layer = ram_.pages().pool().layout().regions[0].unit_bytes / (uint64_t) g.n_gdn_layers();
@@ -1072,7 +1149,9 @@ strata::core::RegionSpan PagedQwen::get_ram_span(int64_t lb, int64_t le) const {
 }
 
 bool PagedQwen::attach_hop(PagedCard& card, std::string& err) {
-    ModelCard& mc = cards_[card.index];
+    if (!lent_.empty())   // (the start made what computes the experts that a lender holds)
+        return true;
+    ModelCard& mc = cards_[get_model_index(card)];
     if (!mc.hop.attach(card.dev, *mc.cache, card.lent.data(), m_.g.n_layers, m_.g.n_expert, err))
         return false;
     split_.hop[card.index] = &mc.hop;
@@ -1101,7 +1180,8 @@ void PagedQwen::report_hops() const {
         if (const strata::core::PeerExperts& hop = cards_[k].hop; hop.experts() > 0)
             std::fprintf(stderr, "strata-qwen4: so far %s computed %lld experts of other cards' layers (%lld rows) in "
                                  "one hop each layer, %.1f ms waited for\n",
-                         pcards_[k].id.c_str(), (long long) hop.experts(), (long long) hop.entries(), hop.ms_wait);
+                         get_paged_card(k).id.c_str(), (long long) hop.experts(), (long long) hop.entries(),
+                         hop.ms_wait);
 }
 
 bool PagedQwen::prepare_images(const strata::serve::Command& request, const std::vector<int64_t>& ids,
@@ -1136,7 +1216,7 @@ bool PagedQwen::activate_images(int session, std::string& err, bool shared) {
     const size_t bytes = positions.size() * sizeof(int32_t);
     // Captured consumers use nonblocking streams, so the cached table must arrive before they launch.
     for (size_t k = 0; k < cards_.size(); ++k) {
-        const strata::core::OnDevice on(pcards_[k].dev);
+        const strata::core::OnDevice on(get_paged_card(k).dev);
         int32_t* table = k == 0 ? m_.d_mrope : cards_[k].stage->mrope;
         strata::kernels::mrope_table_set(table);
         int32_t* cached = image_tables_[k][(size_t) session];
@@ -1197,8 +1277,8 @@ bool PagedQwen::save_running_state(const PagedParts& parts, std::vector<uint8_t>
     if (!strata::core::conversation_state_sizes(m_.g, z, err))
         return false;
     std::vector<uint8_t> qsa, ple;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        const Part& p = get_part(*parts[i]);
+    for (size_t i = 0; i < cards_.size(); ++i) {
+        const Part& p = get_card_part(parts, i);
         const strata::core::OnDevice on(p.dev);
         std::vector<uint8_t> one;   // the PLE history, then each of the card's QSA layers' (tail, dead, block_pos)
         if (saved != nullptr && (*saved)[i] != nullptr)
@@ -1215,7 +1295,7 @@ bool PagedQwen::save_running_state(const PagedParts& parts, std::vector<uint8_t>
     state.clear();
     strata::core::append_state_vector(state, qsa);
     state.insert(state.end(), ple.begin(), ple.end());
-    const auto& positions = get_part(*parts.front()).image_positions;
+    const auto& positions = get_lead(parts).image_positions;
     if (!positions.empty())
         strata::core::append_state_vector(state, positions);
     return true;
@@ -1242,8 +1322,8 @@ bool PagedQwen::restore_running_state(const std::vector<uint8_t>& state, const P
     }
     const size_t ple_at = at;
     at += n;
-    for (const std::unique_ptr<strata::serve::PagedPart>& part : parts) {
-        Part& p = get_part(*part);
+    for (size_t k = 0; k < cards_.size(); ++k) {
+        Part& p = get_card_part(parts, k);
         const strata::core::OnDevice on(p.dev);
         if ((size_t) (p.ss.qsa_ord0 + p.ss.qsa_alloc) * per_layer > qsa) {
             err = "the paused conversation's running state is damaged";
@@ -1256,7 +1336,7 @@ bool PagedQwen::restore_running_state(const std::vector<uint8_t>& state, const P
         if (!strata::core::conversation_unpaged_restore(one, p.ss, m_.g, live, err))
             return false;
     }
-    Part& lead = get_part(*parts.front());
+    Part& lead = get_lead(parts);
     lead.image_table_ready = false;
     auto& positions = lead.image_positions;
     positions.clear();
@@ -1285,7 +1365,7 @@ bool PagedQwen::save_state(const PagedParts& parts, std::vector<uint8_t>& state,
         return false;
     state.clear();
     strata::core::append_state_vector(state, running);
-    write_rewind_checkpoints(state, get_part(*parts.front()).checks);
+    write_rewind_checkpoints(state, get_lead(parts).checks);
     return true;
 }
 
@@ -1306,12 +1386,12 @@ bool PagedQwen::restore_state(const std::vector<uint8_t>& state, const PagedPart
     // (the running state after all of `live` has dead rows that would be written past the pages of `kept` tokens)
     if ((size_t) kept == live.size() && !restore_running_state(running, parts, live, err))
         return false;
-    get_part(*parts.front()).checks = std::move(checks);
+    get_lead(parts).checks = std::move(checks);
     return true;
 }
 
 bool PagedQwen::keeps_rewind_branch(const PagedParts& parts, int64_t tokens) const {
-    const auto& checks = get_part(*parts.front()).checks;
+    const auto& checks = get_lead(parts).checks;
     return std::none_of(checks.begin(), checks.end(), [tokens](const Checkpoint& c) {
         return c.pos == tokens && c.turn && !c.shared;
     });
@@ -1319,13 +1399,13 @@ bool PagedQwen::keeps_rewind_branch(const PagedParts& parts, int64_t tokens) con
 
 std::vector<int64_t> PagedQwen::get_rewind_points(const PagedParts& parts) const {
     std::vector<int64_t> points;
-    for (const Checkpoint& c : get_part(*parts.front()).checks)
+    for (const Checkpoint& c : get_lead(parts).checks)
         points.push_back(c.pos);
     return points;
 }
 
 bool PagedQwen::rewind(const PagedParts& parts, int64_t tokens, std::string& err) {
-    auto& checks = get_part(*parts.front()).checks;
+    auto& checks = get_lead(parts).checks;
     Checkpoint* found = strata::core::touch_restore_point(checks, checkpoint_clock_, tokens);
     if (found == nullptr) {
         err = "no checkpoint at token " + std::to_string(tokens);
@@ -1359,8 +1439,8 @@ bool PagedQwen::copy_recurrent_state(std::vector<uint8_t>& state, const PagedPar
         return false;
     }
     const size_t layer_bytes = sizes.gdn / (size_t) m_.g.n_gdn_layers();
-    for (size_t i = 0; i < parts.size(); ++i) {
-        Part& p = get_part(*parts[i]);
+    for (size_t i = 0; i < cards_.size(); ++i) {
+        Part& p = get_card_part(parts, i);
         const strata::core::OnDevice on(p.dev);
         void* host = state.data() + (size_t) p.ss.gdn_ord0 * layer_bytes;
         const size_t bytes = (size_t) p.ss.gdn_alloc * layer_bytes;
@@ -1384,7 +1464,7 @@ bool PagedQwen::keep_restore_point(const PagedParts& parts, const std::vector<in
 
 bool PagedQwen::keep_restore_point_from(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
                                         bool shared, const PartStates* saved, std::string& err) {
-    Part& lead = get_part(*parts.front());
+    Part& lead = get_lead(parts);
     if (!lead.checkpoint_enabled)
         return true;
     shared = shared || tokens == lead.pin;
@@ -1428,20 +1508,20 @@ bool PagedQwen::keep_restore_point_from(const PagedParts& parts, const std::vect
 
 bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n,
                                  bool drafting, const PromptControl& control, int64_t& took, std::string& err) {
-    get_part(*parts.front()).read_from = from;
+    get_lead(parts).read_from = from;
     took = n;
     const auto& on_chunk = control.on_chunk;
-    if (!activate_images((int) get_part(*parts.front()).id() - 1, err))
+    if (!activate_images((int) get_lead(parts).id() - 1, err))
         return false;
     conv_.sp.embd_rows = image_row_ptrs_.empty() ? nullptr : image_row_ptrs_.data();
     for (size_t k = 0; k < cards_.size(); ++k)
-        cards_[k].sp->set_session(get_part(*parts[k]).ss);
+        cards_[k].sp->set_session(get_card_part(parts, k).ss);
     std::vector<int32_t> next;   // the drafter's: the token after each of the chunk's
     strata::prefill::Prefill& last = *cards_.back().sp;   // which has the head
     if (n <= m_.o.short_read && image_row_ptrs_.empty()) {
         if (drafting && !drafter_->preserve_pending_rows(cards_.back().ver->final_R_all(), err))
             return false;
-        const int session = (int) get_part(*parts.front()).id() - 1;
+        const int session = (int) get_lead(parts).id() - 1;
         int64_t turn = from + n;
         if (m_.o.prompt_cache > 0 && m_.o.turn_token >= 0)
             for (int64_t i = from + n - 1; i > from; --i)
@@ -1462,7 +1542,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
             if (!run_rows(rows, std::vector<const std::vector<int32_t>*>(rows.size(), &tail), picks, err) ||
                 !keep_rows(rows, {count}, false, err))
                 return false;
-            Part& part = get_part(*parts.back());
+            Part& part = get_card_part(parts, cards_.size() - 1);
             if (drafting && !drafter_->read_prompt(nullptr, part.pages, part.ss, cards_.back().ver->final_R_all(),
                     next.data(), count, pos, (int64_t) ids.size(), err))
                 return false;
@@ -1476,7 +1556,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     last.on_chunk = [&](const float* R_rows, int64_t T, int64_t pos0, std::string& e) -> bool {
         if (drafting) {
             next.assign(ids.begin() + pos0 + 1, ids.begin() + pos0 + T + 1);
-            Part& part = get_part(*parts.back());
+            Part& part = get_card_part(parts, cards_.size() - 1);
             if (!drafter_->read_prompt(&last, part.pages, part.ss, R_rows, next.data(), T, pos0, (int64_t) ids.size(),
                                        e))
                 return false;
@@ -1486,7 +1566,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     };
     // A layer split's whole read: the earlier cards run ahead of the last one, so a stop keeps a restore point where
     // the last card stopped, made of the parts of the state each earlier card saved at that chunk's end.
-    const bool keep_on_stop = cards_.size() > 1 && n > conv_.sp.chunk() && get_part(*parts.front()).checkpoint_enabled;
+    const bool keep_on_stop = cards_.size() > 1 && n > conv_.sp.chunk() && get_lead(parts).checkpoint_enabled;
     std::mutex ahead_mu;
     std::vector<std::deque<PartState>> ahead(cards_.size() - 1);   // per earlier card, from the oldest chunk end
     int64_t read_by_all = -1;   // the tokens every card has read
@@ -1494,7 +1574,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
         cards_[k].sp->on_stage_chunk = [&, k](int64_t done, std::string& e) {
             if (k < ahead.size()) {
                 PartState s;
-                if (!save_part_state(get_part(*parts[k]), done, s, e))
+                if (!save_part_state(get_card_part(parts, k), done, s, e))
                     return false;
                 const std::lock_guard<std::mutex> lock(ahead_mu);
                 ahead[k].push_back(std::move(s));
@@ -1511,8 +1591,8 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     conv_.sp.should_stop = control.should_stop;
     // A read stopped inside a chunk has overwritten the running state: what it was at `from` becomes a restore point.
     std::optional<PartState> start;
-    if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_part(*parts.front()).checkpoint_enabled &&
-        !save_part_state(get_part(*parts.front()), from, start.emplace(), err))
+    if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_lead(parts).checkpoint_enabled &&
+        !save_part_state(get_lead(parts), from, start.emplace(), err))
         return false;
     const bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
     last.on_progress = nullptr;
@@ -1534,7 +1614,7 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
 
 void PagedQwen::keep_read_by_all(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t tokens,
                                  const std::vector<std::deque<PartState>>& ahead) {
-    PartStates saved(parts.size(), nullptr);
+    PartStates saved(cards_.size(), nullptr);
     for (size_t k = 0; k < ahead.size(); ++k) {
         if (ahead[k].empty() || ahead[k].front().at != tokens)
             return;
@@ -1557,7 +1637,7 @@ bool PagedQwen::run_rows(const std::vector<strata::spec::StepRow>& rows,
         if (!get_row_coordinates(rows, coordinates.data(), err))
             return false;
         for (size_t k = 0; k < cards_.size(); ++k) {
-            const strata::core::OnDevice on(pcards_[k].dev);
+            const strata::core::OnDevice on(get_paged_card(k).dev);
             int32_t* table = cards_[k].ver->get_batch_image_table();
             if (!strata::core::gpu_copy(table, coordinates.data(), coordinates.size() * sizeof(int32_t))) {
                 err = "the step's image position upload failed";
@@ -1616,7 +1696,7 @@ bool PagedQwen::prepare_group(int group, const std::vector<strata::spec::StepRow
 bool PagedQwen::CardRunner::launch(int group, std::string& err) {
     Group& g = *model_.groups_[(size_t) group];
     auto& v = *model_.cards_[k_].ver;
-    const strata::core::OnDevice on(model_.pcards_[k_].dev);
+    const strata::core::OnDevice on(model_.get_paged_card(k_).dev);
     if (g.coordinates) {
         int32_t* table = v.get_batch_image_table();
         if (gpu::copy_async(table, g.coordinates, (size_t) g.count * 3 * sizeof(int32_t),
@@ -1643,6 +1723,7 @@ bool PagedQwen::finish_group(int group, std::vector<int32_t>& picks, std::string
     verifier.set_batch_histories(g.histories, false);
     if (!verifier.finish_slot_rows(group * strata::kernels::kVerifyMaxT, picks, err))
         return false;
+    count_draft_uses();
     g.picks = picks;
     note_row_logprobs(verifier, g, picks);
     refine_pcie_shares();
@@ -1698,17 +1779,23 @@ int PagedQwen::propose(strata::serve::PagedPart& last, int session, int32_t, int
         draft_image_session_ = session;
     }
     Part& part = get_part(last);
+    m_.mtp.set_meanwhile(while_guessing);
     const int got = drafter_->propose(session, part.pages, part.ss, conv_.ver.final_R_all(), n, out, err, draft);
     if (got < 0)
         (void) wait_state(err);
-    else if (n > 0)   // the draft's routings count as the model's do, so the adaptive tier brings in the popular ones
-        for (const int32_t expert : m_.mtp.get_routed()) {
-            if (std::vector<float>& usage = m_.drive.d.usage; !usage.empty())
-                usage[(size_t) (m_.g.n_layers * m_.g.n_expert + expert)] += 1.0f;
-            else
-                pcards_.back().experts.note_use({(int32_t) m_.g.n_layers, expert});
-        }
+    else if (n > 0)
+        draft_routes_.insert(draft_routes_.end(), m_.mtp.get_routed().begin(), m_.mtp.get_routed().end());
     return got;
+}
+
+void PagedQwen::count_draft_uses() {
+    for (const int32_t expert : draft_routes_) {
+        if (std::vector<float>& usage = m_.drive.d.usage; !usage.empty())
+            usage[(size_t) (m_.g.n_layers * m_.g.n_expert + expert)] += 1.0f;
+        else
+            pcards_.back().experts.note_use({(int32_t) m_.g.n_layers, expert});
+    }
+    draft_routes_.clear();
 }
 
 bool PagedQwen::can_launch_early(const std::vector<strata::spec::StepRow>& rows,
@@ -1796,14 +1883,15 @@ void PagedQwen::describe(strata::Json& info) const {
 
 strata::serve::PromptBuffers PagedQwen::get_prompt_buffers(const PagedCard& card, int64_t chunk,
                                                           int64_t tokens) const {
-    if (tokens <= m_.o.short_read && image_row_ptrs_.empty())   // (read through the verify windows)
+    if (is_lender(card) || (tokens <= m_.o.short_read && image_row_ptrs_.empty()))   // (the verify windows read it)
         return {};
-    return get_prompt_bytes(m_, cards_[card.index], chunk, card.index + 1 < cards_.size());
+    const size_t k = get_model_index(card);
+    return get_prompt_bytes(m_, cards_[k], chunk, k + 1 < cards_.size());
 }
 
 bool PagedQwen::raise_prompt_ceiling(int64_t chunk, std::string& err) {
     for (size_t k = 0; k < cards_.size(); ++k) {
-        const strata::core::OnDevice on(pcards_[k].dev);
+        const strata::core::OnDevice on(get_paged_card(k).dev);
         if (!cards_[k].sp->raise_chunk_limit(chunk, err))
             return false;
     }
@@ -1813,11 +1901,13 @@ bool PagedQwen::raise_prompt_ceiling(int64_t chunk, std::string& err) {
 
 bool PagedQwen::lay_out_prompt(const PagedCard& card, int64_t chunk, uint8_t* device, uint8_t* host,
                                std::string& err) {
-    strata::prefill::Prefill& sp = *cards_[card.index].sp;
+    if (is_lender(card))
+        return true;
+    const size_t k = get_model_index(card);
+    strata::prefill::Prefill& sp = *cards_[k].sp;
     if (chunk == 0)
         return sp.idle(err);
-    const strata::serve::PromptBuffers b = get_prompt_bytes(m_, cards_[card.index], chunk,
-                                                             card.index + 1 < cards_.size());
+    const strata::serve::PromptBuffers b = get_prompt_bytes(m_, cards_[k], chunk, k + 1 < cards_.size());
     return sp.relayout(chunk, device, b.device, err, host, b.host);
 }
 
@@ -1855,6 +1945,72 @@ std::string get_default_split_refusal(const Options& o) {
     if (strata::settings().int_or("primary-device", 0) > 0)
         return "a layer split requires STRATA_PRIMARY_DEVICE=0";
     return {};
+}
+
+/// Chooses between the two ways of using several GPUs that --layer-split auto leaves open.  One GPU then runs every
+/// layer and the others lend it experts, which they compute at the same time as it does, where that was measured to be
+/// faster (Qwen4-35B-A3B on an RTX 3080 and an RTX 3060: docs/ENGINE_NOTES_RTX_3000.md) and the options allow it.  Gets
+/// those others, with `o` and `s` changed to that; or none, and the GPUs split the layers.
+std::vector<int> take_lenders(Options& o, PagedSettings& s) {
+    /// What the GPU that runs the model needs free: its weights besides the experts and a conversation take 4 GiB.
+    constexpr uint64_t kLeastFree = 9ull << 30;
+    constexpr int64_t kMeasuredExperts = 256;   // (Qwen4-35B-A3B's a layer; Qwen3.8 has 512)
+    if (o.layer_split != "auto" || !o.split_device.empty() || o.native_preset.empty() || o.expert_profile.empty() ||
+        s.remote_experts == "off" || s.gpu_experts_only || s.batch_groups != 1 ||
+        !strata::settings().is_on("gpu-expert-plan", true) || strata::settings().int_or("primary-device", 0) > 0)
+        return {};
+    try {
+        const strata::GgufFile file(o.native_preset);
+        const strata::MetaValue* const arch = file.get("general.architecture");
+        const strata::MetaValue* const experts = arch ? file.get(arch->s + ".expert_count") : nullptr;
+        if (experts == nullptr || !experts->is_num() || (int64_t) experts->u != kMeasuredExperts)
+            return {};
+    } catch (const std::exception&) {   // (the load says what is wrong with it)
+        return {};
+    }
+    int main = 0;
+    uint64_t most = 0, main_free = 0;
+    std::vector<int> lenders;
+    for (int d = 0; d < strata::core::device_count(); ++d) {
+        std::string name;
+        uint64_t total = 0, free = 0;
+        bool is_integrated = false;
+        strata::core::read_gpu_memory(d, name, total, free, is_integrated);
+        if (is_integrated)
+            return {};
+        if (total >= most) {
+            main = d;
+            most = total;
+            main_free = free;
+        }
+        if (strata::program::split_walk::card_usable((int64_t) (free >> 20)))   // (as a layer split leaves cards out)
+            lenders.push_back(d);
+    }
+    std::erase(lenders, main);
+    if (lenders.empty() || main_free < kLeastFree)
+        return {};
+    std::string names;
+    for (const int d : lenders)
+        names += "CUDA" + std::to_string(d) + ", ";
+    std::fprintf(stderr, "%s: CUDA%d runs every layer, and the other GPUs compute experts that they hold for it "
+                 "(--gpu-mib takes the sizes in this order: %sCUDA%d)\n", kProgram.c_str(), main, names.c_str(), main);
+    o.layer_split.clear();
+    o.main_device = main;
+    s.remote_experts = "on";   // (they do nothing else)
+    (void) strata::core::gpu_set_device(main);
+    return lenders;
+}
+
+/// Chooses how the GPUs' pools follow the experts in use, where the options do not say.
+void choose_adaption(Options& o) {
+    // One GPU that runs every layer moves experts while the drafter guesses and the next step runs, so every step may
+    // move some, as far as its link carries them meanwhile.  Cards that split the layers, and a GPU that shares the
+    // RAM, stop for the moves.
+    int integrated = 0;
+    const int device = std::max(o.main_device, 0);
+    o.adapts_beside_drafts = o.layer_split.empty() &&
+        cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, device) == cudaSuccess && integrated == 0;
+    o.adapt_every = o.adapt_every < 0 ? (o.adapts_beside_drafts ? 1 : 4) : o.adapt_every;
 }
 
 /// Pairs a paged card with the Model's cache and session, or those of a layer-split stage, and conv's windows.
@@ -1920,6 +2076,36 @@ bool open_pages(Model& m, PagedCard& card, ModelCard& mc, const PagedSettings& s
     return true;
 }
 
+/// Makes GPU `device` the engine's next card, which runs no layers and lends experts: `lent` computes those that the
+/// card's pool, opened here, will hold.
+bool open_lender(Model& m, PagedCards& cards, LentWindow& lent, int device, const PagedSettings& s, std::string& err) {
+    const std::vector<uint64_t> blobs = get_blob_bytes(m, true);
+    PagedCard& card = strata::serve::add_paged_card(cards, device, 0, 0, kProgram, std::ranges::max(blobs));
+    if (!LentWindow::takes_experts()) {
+        err = "a GPU cannot lend this model's experts; use --remote-experts off";
+        return false;
+    }
+    if (!lent.init(device, strata::kernels::kVerifyMaxT, (int) m.g.n_expert_used, err))
+        return false;
+    const strata::core::OnDevice on(device);
+    std::vector<strata::core::ExpertKey> ranking;
+    for (const auto& [layer, expert] : m.profile)
+        ranking.push_back({layer, expert});
+    const uint64_t keep = s.get_vram_reserve_bytes();
+    const strata::core::StateLayout layout = strata::models::EmptyPart::get_layout();
+    strata::serve::CardPoolPlan plan = strata::serve::plan_card_pool(
+        card, s, layout, m.o.max_context, strata::core::choose_expert_page_bytes(get_blob_bytes(m, false)), blobs,
+        ranking, (int64_t) ranking.size(), keep, 0);
+    plan.config.label_expert = strata::serve::get_expert_labels(m.g.n_layers);
+    if (!card.experts.open(strata::serve::get_gpu_chunk_memory(device, plan.config.chunk_bytes), plan.bytes, layout,
+                           plan.config, blobs, m.g.n_expert, 0, {}, {false, keep}, err)) {
+        err = strata::serve::get_gpu_pool_error(card, plan, err);
+        return false;
+    }
+    strata::serve::say_gpu_pool(kProgram, card, plan);
+    return true;
+}
+
 /// Opens `files` over the files `m`'s load read its experts from, then its drafter's (--mtp: experts.bin, as layer
 /// n_layers), and closes the load's source of them (m.src) with its file mappings, so that from here on every expert
 /// read goes through `files`.
@@ -1954,6 +2140,8 @@ bool open_ram(Model& m, PagedCards& cards, const ModelCards& model_cards, const 
     const int ring = strata::kernels::kVerifyMaxT * (int) m.K;   // the experts of one layer of a step
     uint64_t prompt = 0;   // every card's prompt path's host buffers
     std::vector<const uint8_t*> slots;   // each card's first expert slot, where its copy back to RAM is timed
+    for (size_t s = 0; s < cards.size() - model_cards.size(); ++s)
+        slots.push_back(cards[s].experts.pool().page_address(0));
     for (size_t k = 0; k < model_cards.size(); ++k) {
         prompt += get_prompt_bytes(m, model_cards[k], m.o.prefill_chunk, k + 1 < model_cards.size()).host;
         slots.push_back(model_cards[k].cache->device_slot(0));
@@ -1977,17 +2165,17 @@ std::string get_unsupported_reason(const Model& m) {
 /// (through hand-offs in page-locked RAM, so that cards without peer access work), and the CPU expert pool's work in
 /// the windows going to the card that runs each layer (`split`, which must outlive them).  The Model's stages run in
 /// the order of their layers, as the old engine's layer split runs them.
-bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, SplitDrive& split,
-                     int handoff_rows, std::string& err) {
+bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards& model_cards, Lenders& lent,
+                     SplitDrive& split, int handoff_rows, std::string& err) {
     const Options& o = m.o;
-    const size_t n = cards.size();
+    const size_t n = model_cards.size();
     std::vector<float*> hand(n - 1, nullptr);
     if (!alloc_split_handoffs(m.g, handoff_rows, hand)) {
         err = "the layer split's hand-offs do not fit";
         return false;
     }
     for (size_t k = n; k-- > 0;) {   // a card's prompt path is set up after the next card's, which it hands to
-        const PagedCard& card = cards[k];
+        const PagedCard& card = cards[lent.size() + k];
         ModelCard& mc = model_cards[k];
         mc.hand_in = k == 0 ? nullptr : hand[k - 1];
         mc.hand_out = k + 1 == n ? nullptr : hand[k];
@@ -2019,6 +2207,10 @@ bool init_card_paths(Model& m, Conversation& conv, PagedCards& cards, ModelCards
         mc.ver->set_split(o.spec_split);
         mc.ver->set_pcie_mode(get_pcie_mode_code(o));
     }
+    std::vector<LentWindow*> lenders;
+    for (LentWindow& lender : lent)
+        lenders.push_back(&lender);
+    conv.ver.set_lenders(std::move(lenders));
     if (!conv.init_decode(m, m.ss, o.spec, err))
         return false;
     if (n == 1) {

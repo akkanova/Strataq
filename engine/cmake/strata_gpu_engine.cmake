@@ -41,6 +41,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/common/kernels/cuda/elementwise.cu
                           src/common/kernels/cuda/bf16_gemv.cu
                           src/common/kernels/cuda/native_mmvq.cu
+                          src/common/kernels/cuda/native_q8_0_mma.cu
+                          src/common/kernels/cuda/q8_0_screen.cu
                           src/common/kernels/cuda/native_bf16.cu
                           src/models/qwen38/kernels/cuda/native_gr_norm.cu
                           src/models/common/kernels/cuda/native_moe.cu
@@ -179,6 +181,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # Match the pinned llama.cpp CUDA arithmetic contract for this adapter only.
   if(STRATA_ENABLE_CUDA)
     set_source_files_properties(src/common/kernels/cuda/native_mmvq.cu src/common/kernels/cuda/native_bf16.cu
+      src/common/kernels/cuda/native_q8_0_mma.cu src/common/kernels/cuda/q8_0_screen.cu
       src/models/qwen38/kernels/cuda/native_gr_norm.cu
       src/models/common/kernels/cuda/native_moe.cu
       src/models/qwen38/kernels/cuda/native_gdn.cu
@@ -216,6 +219,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/models/qwen38/layer.cpp src/models/qwen38/residual.cpp src/models/qwen38/session.cpp
     src/models/qwen38/native_head.cpp
     src/models/qwen38/native_dense.cpp src/models/qwen38/verify.cpp src/models/qwen38/mtp.cpp
+    src/models/qwen38/lent_window.cpp
     src/models/qwen38/conversation_state.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(strata_engine PUBLIC strata_core strata_kernels strata_kernels_cpu strata_state strata_split
@@ -873,6 +877,15 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(mmvq_multi_parity PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(mmvq_multi_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
     add_test(NAME mmvq_multi_parity COMMAND mmvq_multi_parity)
+    # a drafter's output layer scored from its 2-bit copy
+    add_executable(q8_0_screen_parity src/common/kernels/q8_0_screen_parity.cpp)
+    target_include_directories(q8_0_screen_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(q8_0_screen_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+    add_test(NAME q8_0_screen_parity COMMAND q8_0_screen_parity)
+    set_tests_properties(q8_0_screen_parity PROPERTIES SKIP_RETURN_CODE 77)
+    # every Q8_0 shape and width on the tensor-core kernel, not only those where it is faster
+    add_test(NAME mmvq_multi_parity_q8_mma COMMAND mmvq_multi_parity)
+    set_tests_properties(mmvq_multi_parity_q8_mma PROPERTIES ENVIRONMENT "STRATA_Q8_MMA=1")
     if(STRATA_HIP_GFX906)   # the CUDA layout, where the negative control has power (the wave64 one is exact at every T)
       add_test(NAME mmvq_multi_parity_cuda_layout COMMAND mmvq_multi_parity)
       set_tests_properties(mmvq_multi_parity_cuda_layout PROPERTIES ENVIRONMENT "STRATA_MMVQ_WAVE=0")
@@ -1112,6 +1125,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(cpu_lane_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME cpu_lane_test COMMAND cpu_lane_test)
   set_tests_properties(cpu_lane_test PROPERTIES TIMEOUT 60)
+  add_executable(lent_window_test src/models/qwen38/lent_window_test.cpp)
+  target_include_directories(lent_window_test PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(lent_window_test PRIVATE strata_engine ${_strata_gpu_runtime_target})
+  add_test(NAME lent_window_test COMMAND lent_window_test)
+  set_tests_properties(lent_window_test PROPERTIES TIMEOUT 120)
 
   add_executable(router_top10_parity src/common/kernels/router_top10_parity.cpp)
   target_include_directories(router_top10_parity PRIVATE ${_strata_gpu_include_directories})
@@ -1174,6 +1192,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(gr_multi_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(gr_multi_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME gr_multi_parity COMMAND gr_multi_parity)
+  if(STRATA_ENABLE_CUDA)
+    # the planar Q8_0 hyper-connection read on int8 tensor cores against the plain one
+    add_executable(gr_q8_mma_parity src/models/qwen38/kernels/gr_q8_mma_parity.cpp)
+    target_include_directories(gr_q8_mma_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(gr_q8_mma_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+    add_test(NAME gr_q8_mma_parity COMMAND gr_q8_mma_parity)
+    set_tests_properties(gr_q8_mma_parity PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
   if(STRATA_HIP_GFX906)
     # the S6 router (STRATA_HIP_ROUTER_FAST=1 on gfx906) against the portable kernel, bitwise, on wave64
     add_executable(hip_router_fast tests/hip/router_fast.cpp)
@@ -1262,6 +1288,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_executable(base_settings_test src/base/settings_test.cpp)
   target_include_directories(base_settings_test PRIVATE include)
   add_test(NAME base_settings_test COMMAND base_settings_test)
+
+  add_executable(platform_job_thread_test src/base/platform/job_thread_test.cpp)
+  target_include_directories(platform_job_thread_test PRIVATE include)
+  target_link_libraries(platform_job_thread_test PRIVATE Threads::Threads)
+  add_test(NAME platform_job_thread_test COMMAND platform_job_thread_test)
 
   # read_pieces: merged unbuffered reads return the bytes a plain read gives (CPU only).
   add_executable(platform_piece_reads_test src/base/platform/piece_reads_test.cpp)

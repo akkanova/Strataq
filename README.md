@@ -91,9 +91,11 @@ Because upstream didn't impress:
   tooltip that says what it is for and how to use it.
 - **Raw context windows.** The Activity page lists every conversation the engine holds (in VRAM, RAM or on the SSD) with
   its size, and shows the exact tokens of the one you pick, with token ids, ready to save as text.
-- **Several GPUs on a layer split.** Each card holds its own layers and its own page pool, loads only its own
-  layers' weights, and with `--layer-split auto` the split may move when a card's memory setting changes
-  while the engine runs (a split given as numbers stays). Qwen3.8 defaults to `--layer-split auto` when
+- **Several GPUs.** With Qwen4-35B-A3B and Mistral 5 Nano, one card runs every layer while the others compute experts
+  that they hold (`--layer-split auto`). On an RTX 3080 with an RTX 3060 that was faster than splitting the layers.
+  Other models, and a split given as numbers, use a layer split: each card holds its own layers and its own page pool,
+  loads only its own layers' weights, and with `--layer-split auto` the split may move when a card's memory setting
+  changes while the engine runs (a split given as numbers stays). Qwen3.8 defaults to `--layer-split auto` when
   several cards are selected (`--gpu 0,1`, or `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES`), unless other options
   require a single-GPU session or reserve the other cards. A split needs an expert profile (which experts are used
   most): Qwen3.8's comes with Strataq, and Strataq learns each model's own from its use when part of the experts

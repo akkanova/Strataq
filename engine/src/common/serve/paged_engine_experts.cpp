@@ -79,7 +79,9 @@ bool PagedEngine::adapt_experts() {
         return false;
     }
     std::vector<float>& usage = model_.get_usage();
-    if (usage.empty() || pinned_)
+    // (a card's next moves would wait for its last ones: another step then has the round)
+    if (usage.empty() || pinned_ ||
+        std::all_of(cards_.begin(), cards_.end(), [](const PagedCard& c) { return c.experts.is_landing(); }))
         return true;
     std::vector<int32_t>& residency = model_.get_residency();
     const int64_t n_expert = facts_.n_expert;
@@ -105,10 +107,14 @@ bool PagedEngine::adapt_experts() {
         noted_at_ = steps_;
         for (size_t i = 0; i < usage.size(); ++i)
             if (PagedCard* const holder = usage[i] > seen_[i] ? find_holder(i, residency) : nullptr)
-                holder->experts.note_use({(int32_t) (i / (size_t) n_expert), (int32_t) (i % (size_t) n_expert)});
+                holder->experts.note_use({(int32_t) (i / (size_t) n_expert), (int32_t) (i % (size_t) n_expert)},
+                                         residency[i] >= 0 ? residency[i] : holder->lent[i]);
     }
     const std::vector<strata::core::ExpertSwap> swaps = choose_swaps(residency, facts_.adapt_swaps,
-        [&](int64_t l, int32_t e) { return is_lent(l, e) || (facts_.swaps_across_layers && is_claimed(l, e)); }, true);
+        [&](int64_t l, int32_t e) {
+            return get_card_of(l).experts.is_landing() || is_lent(l, e) ||
+                   (facts_.swaps_across_layers && is_claimed(l, e));
+        }, true);
     Claims claims(cards_.size());
     int moved = claim_experts(swaps, facts_.adapt_swaps, nullptr, claims);
     const int lent = moved < 0 ? -1 : facts_.adapts_lent_experts ? claim_lent_experts(claims) : 0;
@@ -135,16 +141,43 @@ bool PagedEngine::adapt_experts() {
     return true;
 }
 
-bool PagedEngine::adapt_if_due(std::string& err) {
-    if (std::exchange(adapt_due_, false)) {
-        if (!time_step_if(settings_.step_profile, pages_ms_, [&] { return adapt_experts(); }))
-            adapt_failed_ = true;
-        const std::vector<float>& usage = model_.get_usage();   // (faded now)
-        routed_before_.assign(usage.begin(), usage.end());
-    }
+bool PagedEngine::can_adapt_later() const {
+    const std::vector<int32_t>& residency = model_.get_residency();
+    const auto drafters = residency.begin() + (ptrdiff_t) (facts_.n_layers * facts_.n_expert);
+    // (a round swaps no drafter's experts across layers, and within its layer only when the GPU lacks one)
+    return facts_.adapts_while_guessing && is_model_drafting() && (!filling_since_ || refilling_) &&
+           (facts_.swaps_across_layers ||
+            std::none_of(drafters, residency.end(), [](int32_t slot) { return slot < 0; }));
+}
+
+void PagedEngine::adapt_while_guessing() {
+    // (making room for the guesses may have evicted a drafter's expert since the last step)
+    if (!adapt_due_ || !can_adapt_later())
+        return;
+    adapt_due_ = false;
+    if (facts_.adapts_beside_guessing)
+        adapt_thread_.run([this] { adapt_late(); });
+    else
+        time_step_if(settings_.step_profile, pages_ms_, [&] { adapt_late(); return true; });
+}
+
+bool PagedEngine::finish_adapting(std::string& err) {
+    time_step_if(settings_.step_profile, pages_ms_, [&] {
+        if (std::exchange(adapt_due_, false))
+            adapt_late();
+        adapt_thread_.wait();
+        return true;
+    });
     if (adapt_failed_)
         err = "moving experts between RAM and the GPUs failed";
     return !adapt_failed_;
+}
+
+void PagedEngine::adapt_late() {
+    if (!adapt_experts())
+        adapt_failed_ = true;
+    const std::vector<float>& usage = model_.get_usage();   // (faded now)
+    routed_before_.assign(usage.begin(), usage.end());
 }
 
 std::vector<strata::core::ExpertSwap> PagedEngine::choose_swaps(
@@ -350,11 +383,11 @@ void PagedEngine::wait_ram_readers() {
     ram_move_synced_.store(target, std::memory_order_release);
 }
 
-bool PagedEngine::fill_experts() {
+bool PagedEngine::fill_experts(bool waits) {
     uint64_t wait_ms = 0;
     if (fill_round(wait_ms) < 0)
         return false;
-    if (wait_ms > 0)
+    if (waits && wait_ms > 0)
         protocol_.wait_for_command(std::chrono::milliseconds(wait_ms));
     return true;
 }

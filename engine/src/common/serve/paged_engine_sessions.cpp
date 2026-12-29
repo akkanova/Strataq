@@ -296,6 +296,7 @@ int64_t PagedEngine::take_conversation(size_t target, const std::vector<int64_t>
 }
 
 bool PagedEngine::make_room(Held& h, int64_t tokens, std::string& err, std::optional<int64_t> priority) {
+    adapt_thread_.wait();   // (it moves the pools' pages too)
     const uint64_t before = h.gpu_tokens.get_used();
     while (!h.gpu_tokens.try_reserve((uint64_t) tokens)) {
         Held* victim = find_idle(&h);
@@ -366,13 +367,14 @@ bool PagedEngine::lend_prompt_buffers(int64_t tokens, std::string& err) {
         if (!err.empty())
             return false;
     }
-    const PromptBuffers least = model_.get_prompt_buffers(cards_.front(), smallest, tokens);
+    const PagedCard& reader = get_card_of(0);
+    const PromptBuffers least = model_.get_prompt_buffers(reader, smallest, tokens);
     const auto gib = [](uint64_t bytes) { return (double) bytes / 1073741824.0; };
     char text[320];
     std::snprintf(text, sizeof text, "the pools cannot lend the prompt's buffers now, not even for chunks of %lld "
                   "tokens (%.2f GiB of %s's pool of %.2f GiB, %.2f GiB of the RAM's of %.2f GiB)",
-                  (long long) smallest, gib(least.device), cards_.front().id.c_str(),
-                  gib(cards_.front().experts.pool().report().total.bytes), gib(least.host),
+                  (long long) smallest, gib(least.device), reader.id.c_str(),
+                  gib(reader.experts.pool().report().total.bytes), gib(least.host),
                   gib(ram_.pages().pool().report().total.bytes));
     err = text;
     return false;
@@ -527,7 +529,7 @@ bool PagedEngine::pause(Held& h, std::string& err, bool ram_only) {
     if (!model_.save_state(h.parts, p.head.state, err))
         return false;
     strata::core::PagePool& ram = ram_.pages().pool();
-    const int64_t tokens = h.parts[0]->get_pool_tokens((int64_t) h.live.size());
+    const int64_t tokens = h.parts.back()->get_pool_tokens((int64_t) h.live.size());
     p.bytes = ram.pages_for(tokens) * ram.page_bytes() + p.head.state.capacity();
     const uint64_t budget = ram_only ? UINT64_MAX : get_ram_pause_budget();
     while (p.bytes <= budget && get_paused_bytes(true) + p.bytes > budget)
@@ -542,7 +544,7 @@ bool PagedEngine::pause(Held& h, std::string& err, bool ram_only) {
         return false;
     } else {   // the file takes every block the cards' pools gave the conversation
         p.file = get_pause_file(p.serial);
-        p.head.cut = get_cut();
+        p.head.cut = get_saved_cut();
         p.bytes = h.get_bytes();
     }
     bool ok = true;
@@ -586,9 +588,9 @@ bool PagedEngine::resume(const Paused& p, Held& h, int64_t tokens, std::string& 
                                     strata::core::SessionError::none))
         return false;
     // sections of cards at another cut come together in the RAM's pool, whose layout has every layer
-    const bool through_ram = !p.file.empty() && p.head.cut != get_cut();
+    const bool through_ram = !p.file.empty() && p.head.cut != get_saved_cut();
     if (through_ram) {
-        const int64_t whole = h.parts[0]->get_pool_tokens((int64_t) live.size());   // (sections are read whole)
+        const int64_t whole = h.parts.back()->get_pool_tokens((int64_t) live.size());   // (sections are read whole)
         if (const std::string why = ram.grow_conversation(p.serial, whole); !why.empty()) {
             err = "the RAM's pool has no room for a conversation paused before the layer cut moved: " + why;
             return false;
@@ -604,6 +606,8 @@ bool PagedEngine::resume(const Paused& p, Held& h, int64_t tokens, std::string& 
     bool ok = true;
     for (size_t k = 0; ok && k < h.parts.size(); ++k) {
         const PagedCard& card = cards_[k];
+        if (card.lb == card.le)   // (it only lends experts)
+            continue;
         const strata::core::ConversationId id = h.parts[k]->id();
         const strata::core::OnDevice on(card.dev);
         ok = p.file.empty() || through_ram
@@ -637,7 +641,7 @@ bool PagedEngine::move_down() {
 bool PagedEngine::move_to_ssd(std::vector<Paused>::iterator p) {
     std::string err;
     const std::string file = get_pause_file(p->serial);
-    p->head.cut = get_cut();
+    p->head.cut = get_saved_cut();
     const bool ok = save_pause_file(*p, file, get_ram_sections(p->serial), err);
     drop_pages(*p);   // (the RAM's pool's: p->file is empty yet)
     if (ok) {
@@ -712,14 +716,16 @@ std::string PagedEngine::get_pause_file(uint64_t serial) const {
 std::vector<strata::core::PauseSection> PagedEngine::get_gpu_sections(const Held& h) const {
     std::vector<strata::core::PauseSection> sections;
     for (const PagedCard& card : cards_)
-        sections.push_back({&card.experts.pool(), h.parts[card.index]->id(), model_.get_gpu_span(card), card.dev});
+        if (card.lb < card.le)
+            sections.push_back({&card.experts.pool(), h.parts[card.index]->id(), model_.get_gpu_span(card), card.dev});
     return sections;
 }
 
 std::vector<strata::core::PauseSection> PagedEngine::get_ram_sections(uint64_t serial) const {
     std::vector<strata::core::PauseSection> sections;
     for (const PagedCard& card : cards_)
-        sections.push_back({&ram_.pages().pool(), serial, model_.get_ram_span(card.lb, card.le)});
+        if (card.lb < card.le)
+            sections.push_back({&ram_.pages().pool(), serial, model_.get_ram_span(card.lb, card.le)});
     return sections;
 }
 

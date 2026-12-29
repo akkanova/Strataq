@@ -204,6 +204,8 @@ int Model::apply_options(LoadState& ls) {
         const int n = strata::settings().int_or("primary-device", 0);
         return n > 0 ? n : 0;
     }();
+    if (o.main_device >= 0)
+        primary_device = o.main_device;
     strata::core::set_primary_device(primary_device);
     // parking with --layer-split saves every stage (SavedConversation::stage_images)
     // Layer split (multi-GPU): the later stages run layers [K_i, K_i+1) on their own GPUs (--split-device, default
@@ -2186,11 +2188,13 @@ int Model::build_hit_tables(bool dumping_layers) {
     return 0;
 }
 
-cudaError_t Model::put_residency(int32_t* dst) const {
+cudaError_t Model::put_residency(int32_t* dst) const { return put_residency(dst, host_res); }
+
+cudaError_t Model::put_residency(int32_t* dst, const std::vector<int32_t>& slots) const {
     // The residency table is read by kernels on non-blocking streams, which do not wait for the legacy stream a plain
     // cudaMemcpy runs on, and a pageable copy can return before its DMA has landed: each upload waits for its own copy
     // (the current device's legacy stream, stream 0 - nothing else; HIP has no cudaStreamLegacy name, #550).
-    const cudaError_t e = gpu::copy(dst, host_res.data(), host_res.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
+    const cudaError_t e = gpu::copy(dst, slots.data(), slots.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
     return e != cudaSuccess ? e : gpu::synchronize_stream(nullptr);
 }
 

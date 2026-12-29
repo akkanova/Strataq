@@ -4,6 +4,8 @@
 > on unequal pairs, size the narrower-link card's layer split so its layers fit completely in its VRAM (8 layers on the
 > 3060 beat `auto`'s 4 layers by ~15% decode); single-batch CPU pool (`pool-dep`) + coarse clock cut CPU expert time
 > from 0.094 → 0.079 ms/expert; GPU-side expert planning (`--gpu-expert-plan`) is enabled by default on single cards.
+> With Qwen4-35B-A3B and Mistral 5 Nano the 3080 runs every layer and the 3060 lends it experts, which is faster than
+> any layer split.
 
 Part of [ENGINE_NOTES.md](ENGINE_NOTES.md), which lists all the parts.
 
@@ -525,7 +527,8 @@ Where the time went, and what changed:
 - **The second card.** With the layers split, the cards wait for each other: with layers 0-8 on the 3060
   (`--layer-split 9`), a step took 15.9 ms (commit dd6ecb895). With `--layer-split auto` the 3080 runs every layer,
   and the 3060 computes the popular experts it holds (`LentExperts`) at the same time: 13.9 ms. Only 3 KB a token go
-  over its slow link for each layer. Qwen and DeepSeek lend experts too, but theirs do not follow the use
+  over its slow link for each layer. Qwen4-35B-A3B [does the same](#qwen4-35b-a3b-on-that-pc-29-december-2026).
+  Qwen3.8 and DeepSeek lend experts too, but between cards that split the layers, and theirs do not follow the use
   (`PagedModelFacts::adapts_lent_experts`): nobody has measured that.
 - **Learning the popular experts.** A prompt's experts now count like an answer's, and the pools take in up to 64
   experts a round instead of 8 (`choose_adaption`). How fast the counts fade was chosen anew with the real model.
@@ -535,3 +538,116 @@ for every token at some 660 GB/s, close to what the card's memory can do. Only t
 step reads them once for all of its tokens. Checking three guesses, a step took 22 ms on both cards, making the guesses
 included. So 100 tok/s need 2.2 tokens a step: 1.2 of 3 guesses right. The commit that added the drafter counted 39 to
 44% right in three chats on a Strix Halo.
+
+## Qwen4-35B-A3B on that PC (29 December 2026)
+
+Qwen4-35B-A3B Unbound Q6_K, 27 GB of experts, with `--lookahead 7 --draft-rule speculative --max-context 16384`. As
+with [Mistral 5 Nano](#lent-experts-or-split-layers), there are two ways to use the second card, and lending is the
+faster one: the 3080 runs every layer, and the 3060 computes the experts that it holds at the same time.
+`--layer-split auto` now does that (`take_lenders` in `qwen38/paged_model.cpp`). `--remote-experts off` or
+`--layer-split N` split the layers.
+
+The time to check a window of guesses, by its rows, and the answers' speed for a conversation, a long JSON list and an
+essay (the prompts and temperatures of Basalt-Ampere's benchmark). Two starts each, their mean:
+
+| | 1 row, ms | 2 | 4 | 8 | Conversation, tok/s | List | Essay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3080 alone | 10.0 | 12.2 | 15.8 | 23.6 | 136 | 273 | 130 |
+| `--layer-split 11` | 10.6 | 12.4 | 16.4 | 26.5 | 138 | 237 | 120 |
+| 3060 lends experts | 9.5 | 11.0 | 14.1 | 21.8 | 157 | 287 | 134 |
+
+Reading a prompt is faster too, as the 3080 reads it alone, with the experts it lacks from RAM. `npm run ab`, two
+starts each, before the kernels of the same day were merged:
+
+| Prompt | `--layer-split auto --remote-experts off` | 3060 lends experts |
+| --- | ---: | ---: |
+| 600 tokens | 614 tok/s | 701 tok/s |
+| 4,000 tokens | 1,489 tok/s | 2,542 tok/s |
+| 14,336 tokens | 2,062 tok/s | 2,993 tok/s |
+
+**Do the answers change?** Each lent expert gives bitwise the result the 3080 would give (`lent_window_test`). Only
+the order in which a token's experts are added up differs. With 16 forced tokens and 40% of the used experts lent, the
+next tokens' probabilities moved by a mean KL divergence of 0.002 to 0.003 (two builds) against the 3080 computing all
+of them. Computing them on the CPU moved them by 0.01 to 0.04. Greedy answers of two starts differ in any case, with
+one card or two, because which experts a GPU holds depends on what it did before.
+
+What else made the steps faster, on one card too:
+
+- **Moving experts** between RAM and the GPU stopped the answer for 1 to 4 ms a step on average. It now happens while
+  the drafter guesses and the next step runs (`PagedModelFacts::adapts_beside_guessing`): 0.04 to 0.3 ms.
+- **One step of 1.4 s after each prompt** waited for the pages that the prompt had borrowed (`fill_experts`).
+- **Reading the CPU's answer** took the 3080 70 us a layer at 8 rows, even when the CPU had nothing to compute
+  (`lane_wait_add_kernel` read the same marks over PCIe for every 4 numbers). That was 2.8 ms of a window.
+
+What was tried and dropped:
+
+- **Giving the 3080 back its most used lent experts.** The 3060 computes 10 to 37% of the experts, by text. Taking all
+  of them back made a window of 8 rows 2 ms slower, as the 3080 then does all the work. Limits of 15 to 30% for the
+  3060 made it at most 0.5 ms faster and the moves 0.4 ms slower.
+- **Sending the 3060 less.** Its inputs now go as 8-bit blocks, 2.3 KB a token instead of 8. That did not show in the
+  step times.
+- **More experts side by side on the 3060** (14 instead of 6): no difference.
+
+**What is left.** The 3080 still waits about 50 us a layer for the 3060, most in the layers whose experts are Q8_0.
+The output layer takes 1.5 ms at 8 rows; Basalt-Ampere also splits that between the cards. Qwen3.8 was not measured
+with a lender, so it still splits its layers. Nobody has compiled or measured this on AMD cards.
+
+## Dense products on tensor cores (29 December 2026)
+
+A decode window multiplies about 2 GB of dense Q8_0 weights for Qwen4-35B, and 4.4 GB for Mistral 5 Nano. The plain
+kernel reads them at 650-700 GB/s for one token, about what the 3080's memory can do. But it reads each token's
+activations again for every weight row, so at 8 tokens it fell to about 330 GB/s. `native_q8_0_mma.cu` computes the
+integer dots of 16 rows and 8 tokens at once on tensor cores and adds the terms in the plain kernel's order, so every
+output keeps its bits. Milliseconds for the Q8_0 products of a window (`q8_gemv_bench --model qwen4` or `mistral5`,
+weights cold; `STRATA_Q8_MMA=0` gives "before"):
+
+| Tokens | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B, RTX 3080, before | 3.45 | 3.67 | 4.00 | 4.12 | 4.69 | 5.32 | 5.90 | 6.49 |
+| Qwen4-35B, RTX 3080, now | 3.44 | 3.64 | 3.79 | 3.83 | 4.05 | 4.12 | 4.20 | 4.33 |
+| Mistral 5 Nano, RTX 3080, before | 6.92 | 7.07 | 7.35 | 7.62 | 8.68 | 9.95 | 11.12 | 12.45 |
+| Mistral 5 Nano, RTX 3080, now | 6.91 | 7.07 | 7.28 | 7.42 | 7.94 | 8.20 | 8.28 | 8.45 |
+| Qwen4-35B, RTX 3060, before | 6.63 | 6.98 | 7.81 | 8.15 | 9.46 | 10.80 | 12.10 | 13.62 |
+| Qwen4-35B, RTX 3060, now | - | - | 7.33 | 7.47 | 7.79 | 7.91 | - | 8.26 |
+
+16 tokens in one launch took about 5.9 ms for Qwen4-35B, against 13.2 as two launches of the plain kernel (a prototype
+of the same kernel). On the same shapes, Basalt-Ampere's `native_mmvq` took 4.9 ms for 8 tokens and 8.2 for 16. Its
+`dense_tc`, which by its code it picks for this model's projections, took 4.25 and 8.65, and rounds differently.
+
+Other kernels of the same window, 8 tokens, on the RTX 3080:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Hyper-connection read of Qwen4-35B, Q8_0 (`gr_q8_mma_parity --bench`) | 37.7 µs | 24.0 µs |
+| The same for 3 tokens (still the plain kernels) | 21.0 µs | 19.9 µs |
+| BF16 router, 2048 -> 256 | 12.9-13.6 µs | 8.2 µs |
+| BF16 gate of one row | 7.7-8.1 µs | 3.9 µs |
+| Shared expert's gate and up products, in one launch instead of two | 11.5 µs | 7.7 µs |
+| Draft head, 106,299 rows, one token | 324 µs | 105 µs |
+
+The draft head is the only one that is not bit for bit the same. Its rows are scored from a 2-bit copy (65 MiB), and
+those within 5 logits of the best are computed exactly. That changes only what the drafter proposes.
+
+**On the engine.** Qwen4-35B Q6_K on the 3080 alone, `--lookahead=7 --hc-q8=1 --adapt-swaps=46 --adapt-every=1
+--vram-reserve-mib=544`, two starts of two rounds each. A window of 8 took 25.6-25.9 ms to check instead of 29.1-29.8,
+and a draft 0.41 ms instead of 0.64:
+
+| tok/s | Before (just before 8d7f532f4) | Now |
+| --- | ---: | ---: |
+| Explanation (`conv`) | 112-122 | 124-133 |
+| JSON list (`struct`) | 207-216 | 243-256 |
+
+Windows of 1 to 3 tokens took as long to check as before: there the weights' bytes are the limit. A chat gains from
+the cheaper drafts.
+
+Mistral 5 Nano on both cards at its default lookahead: no change (77-80 tok/s for `conv`, 148-150 for `struct`), as its
+windows are narrow. With `--lookahead=7`, two starts each, `struct` went from 120 to 126-127 tok/s and `conv` stayed at
+62-63.
+
+**The same answers.** With every expert on the GPU, `npm run parity --exact` finds all logits identical to the
+old engine's (`gpu`, `noise`, `pair`; 96 tokens). The setups with experts on the CPU differ from start to start, with the
+old engine too, so they show nothing either way; one start of the new engine matched the old one's `cpu` bit for bit.
+
+**What did not help.** Copying more weight blocks ahead (4, 6 or 8 steps instead of 2) was slower for whole windows.
+The tensor cores are not faster than the plain kernel for 2 tokens, nor for 512 output rows. The hyper-connection read
+on tensor cores loses below 4 tokens on the 3080 and below 6 on the 3060, because it takes a third launch.

@@ -15,6 +15,7 @@
 #include "strata/common/state/restore_points.hpp"
 #include "strata/core/gpu_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
+#include "strata/models/common/empty_part.hpp"
 #include "strata/models/common/one_gpu_model.hpp"
 #include "strata/models/common/prompt_images.hpp"
 #include "strata/models/common/read_number_tokens.hpp"
@@ -235,43 +236,6 @@ private:
     }
 };
 
-/// A conversation's part on a GPU that runs no layers: an empty region, as the pool knows a conversation by its
-/// regions.
-struct EmptyPart final : serve::PagedPart {
-    core::PagePool* pool = nullptr;
-    core::ConversationId conversation = 0;
-
-    static core::StateLayout get_layout() {
-        core::StateLayout layout;
-        layout.add(core::RegionKind::fixed, 1, 1, 1, "Nothing");
-        return layout;
-    }
-    bool is_ready() const override { return pool != nullptr; }
-    bool init(core::PagePool& p, core::ConversationId id, std::string& err) override {
-        if (const std::string why = p.grow_conversation(id, 0); !why.empty()) {
-            err = "the page pool: " + why;
-            return false;
-        }
-        pool = &p;
-        conversation = id;
-        return true;
-    }
-    bool reserve(int64_t, std::string&) override { return true; }
-    bool can_reserve_without_growth(int64_t) const override { return true; }
-    void truncate(int64_t) override {}
-    void release() override {
-        if (pool)
-            pool->remove_conversation(conversation);
-        pool = nullptr;
-    }
-    bool refresh(std::string&) override { return true; }
-    void clear_state() override {}
-    void set_layers(int64_t, int64_t) override {}
-    uint64_t bytes() const override { return pool ? pool->page_bytes() : 0; }
-    core::ConversationId id() const override { return conversation; }
-    int64_t get_pool_tokens(int64_t tokens) const override { return tokens; }
-};
-
 /// The model for the paged engine, on one GPU or on the cards of a layer split, each with a Model of its own that runs
 /// its layers; or on one GPU with others that lend it experts, which come before it among the engine's cards and run no
 /// layers.  A GPU computes the experts of its pool.  The CPU computes those of no GPU's while the GPU runs the rest of
@@ -371,7 +335,7 @@ public:
         PagedParts parts;
         for (size_t i = 0; i < count; ++i) {
             if (is_lender(card)) {
-                parts.push_back(std::make_unique<EmptyPart>());
+                parts.push_back(std::make_unique<models::EmptyPart>());
                 continue;
             }
             const size_t k = get_model_index(card);
@@ -383,7 +347,7 @@ public:
     }
     bool get_card_layout(const PagedCard&, int64_t lb, int64_t le, core::StateLayout& layout,
                          std::string&) const override {
-        layout = lb == le ? EmptyPart::get_layout() : describe_layers(lb, le).layout;
+        layout = lb == le ? models::EmptyPart::get_layout() : describe_layers(lb, le).layout;
         return true;
     }
     std::vector<ExpertKey> get_card_ranking(int64_t lb, int64_t le, int64_t& max_experts) const override {
@@ -412,12 +376,12 @@ public:
     }
     core::RegionSpan get_gpu_span(const PagedCard& card) const override {
         if (is_lender(card))
-            return get_empty_span();
+            return models::EmptyPart::get_span();
         const ConversationRegions& own = regions_[get_model_index(card)];
         return get_card_span(own, own);
     }
     core::RegionSpan get_ram_span(int64_t lb, int64_t le) const override {
-        return lb == le ? get_empty_span() : get_card_span(whole_, describe_layers(lb, le));
+        return lb == le ? models::EmptyPart::get_span() : get_card_span(whole_, describe_layers(lb, le));
     }
     std::vector<int32_t>& get_residency() override { return residency_; }
     /// (The start made what computes the experts that a lender holds.)
@@ -533,11 +497,6 @@ private:
         void operator()(float* p) const { core::gpu_host_free(p); }
     };
 
-    static core::RegionSpan get_empty_span() {
-        core::RegionSpan span;
-        span.count = 0;
-        return span;
-    }
     ConversationRegions describe_layers(int64_t lb, int64_t le) const {
         return describe_conversation(m_.geometry(), lb, le, get_weights().drafter() != nullptr);
     }

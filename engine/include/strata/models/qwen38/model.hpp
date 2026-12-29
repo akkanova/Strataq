@@ -155,6 +155,8 @@ public:
     int64_t count_gpu_held() const;
     /// Copies `host_res` to the device table `dst` (CUDA0's or a stage's) and waits for the copy.
     cudaError_t put_residency(int32_t* dst) const;
+    /// Uploads `slots` there instead, a residency table of the same size.
+    cudaError_t put_residency(int32_t* dst, const std::vector<int32_t>& slots) const;
     /// Gets what a verify window on CUDA0 knows of the expert cache: the residency tables and the slots.
     strata::core::VerifyHits get_verify_hits() const;
     /// Gets what a layer split's later stage `st`'s verify windows know of its own expert cache.
