@@ -1,12 +1,13 @@
 // src/common/kernels/prefill/moe_mxfp4_i8.cu - see include/strata/common/kernels/prefill/moe_mxfp4_i8.hpp.
 //
 // Adapted from Basalt-Ampere's src/prefill/moe_mxfp4_i8.cu (MIT, engine/third_party/basalt-ampere/NOTICE.md).  The
-// arithmetic is MMQ's: the int32 dot of 32 products, times the weights' scale, times the activations', added up over the
-// columns in order in FP32.  The next stage's bytes are on their way while a stage is multiplied, where MMQ's tile loads
-// wait for them.  New here: an entry finds its activations through its token, so they are stored once a token.
+// arithmetic is MMQ's: the int32 dot of 32 products, times the weights' scale, times the activations', added up over
+// the columns in order in FP32.  The next stage's bytes are on their way while a stage is multiplied, where MMQ's tile
+// loads wait for them.  New here: an entry finds its activations through its token, so they are stored once a token.
 #include "strata/common/kernels/prefill/moe_mxfp4_i8.hpp"
 
 #include "strata/common/kernels/launch_check.hpp"
+#include "strata/common/kernels/mma_card.hpp"
 #include "strata/common/kernels/relu_square.cuh"
 
 #include <cuda_runtime.h>
@@ -31,6 +32,7 @@ constexpr int kXPieces = sizeof(XBlock) / 16, kXBytes = kEntries * (int) sizeof(
 constexpr int kXLoads = (kXBytes / 16 + kThreads - 1) / kThreads;   // of a thread for a stage
 constexpr int kShared = kStages * (kXBytes + kRawBytes) + kRows * kCols + kRows * 4 * (int) sizeof(float);
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 __device__ __forceinline__ unsigned get_shared_address(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 
 __device__ __forceinline__ void load_tile(uint32_t (&r)[4], const void* p) {
@@ -40,7 +42,8 @@ __device__ __forceinline__ void load_tile(uint32_t (&r)[4], const void* p) {
 
 __device__ __forceinline__ void multiply_tile(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-        : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+        : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
+        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
 /// Gets the scale for the codes' doubled values (a block's exponent byte is FP32's).
@@ -71,8 +74,9 @@ __device__ __forceinline__ void unpack_block(const uint8_t* raw_row, int r, int 
     const int shift = (b + 1) % 4 * 8;
     const uint32_t v0 = __funnelshift_r(q0, q1, shift), v1 = __funnelshift_r(q1, q2, shift);
     const uint32_t v2 = __funnelshift_r(q2, q3, shift), v3 = __funnelshift_r(q3, q4, shift);
-    *reinterpret_cast<uint4*>(codes + get_code_place(r, b * 32)) = make_uint4(
-        get_doubled_values(v0 << 4), get_doubled_values(v1 << 4), get_doubled_values(v2 << 4), get_doubled_values(v3 << 4));
+    *reinterpret_cast<uint4*>(codes + get_code_place(r, b * 32)) =
+        make_uint4(get_doubled_values(v0 << 4), get_doubled_values(v1 << 4), get_doubled_values(v2 << 4),
+                   get_doubled_values(v3 << 4));
     *reinterpret_cast<uint4*>(codes + get_code_place(r, b * 32 + 16)) =
         make_uint4(get_doubled_values(v0), get_doubled_values(v1), get_doubled_values(v2), get_doubled_values(v3));
 }
@@ -110,9 +114,12 @@ __device__ __forceinline__ int find_expert(const Mxfp4Product& p, int slot, int 
     return group + __popc(__ballot_sync(0xffffffffu, is_past(group + lane)));
 }
 
-/// Block i computes `tiles_each` tiles of kRows weight rows, one after the other, for kEntries entries of one expert, so
-/// that their activations come from memory once.
+#endif
+
+/// Block i computes `tiles_each` tiles of kRows weight rows, one after the other, for kEntries entries of one expert,
+/// so that their activations come from memory once.
 __global__ void __launch_bounds__(kThreads, 1) multiply_kernel(const Mxfp4Product p, int tiles_each) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     extern __shared__ __align__(128) uint8_t shared[];
     uint8_t *const x_stages = shared, *const raw_stages = x_stages + kStages * kXBytes,
             *const codes = raw_stages + kStages * kRawBytes;
@@ -167,7 +174,7 @@ __global__ void __launch_bounds__(kThreads, 1) multiply_kernel(const Mxfp4Produc
     load(0);
     for (int i = 0; i < end; ++i) {
         asm volatile("cp.async.wait_group 0;" ::: "memory");
-        __syncthreads();   // this stage has landed, and every warp is done with the last one, which the next load overwrites
+        __syncthreads();   // the stage has landed, and every warp is done with the last one, which the next load overwrites
         if (i + 1 < end)
             load(i + 1);
         const XBlock* const x = reinterpret_cast<const XBlock*>(x_stages + i % kStages * kXBytes);
@@ -188,7 +195,8 @@ __global__ void __launch_bounds__(kThreads, 1) multiply_kernel(const Mxfp4Produc
                                                        b * 32 + (lane >> 3 & 1) * 16));
 #pragma unroll
             for (int j = 0; j < 4; ++j)
-                w_scale[j] = *reinterpret_cast<const float2*>(scales + b * kRows + quarter * 32 + j * 8 + (lane & 3) * 2);
+                w_scale[j] =
+                    *reinterpret_cast<const float2*>(scales + b * kRows + quarter * 32 + j * 8 + (lane & 3) * 2);
 #pragma unroll
             for (int m = 0; m < 4; ++m) {
                 const int at = (m * 2 + half) * 16;
@@ -237,9 +245,14 @@ __global__ void __launch_bounds__(kThreads, 1) multiply_kernel(const Mxfp4Produc
             }
         }
     }
+#endif
 }
 
 }  // namespace
+
+bool takes_mxfp4_product(int64_t rows, int64_t cols) {
+    return rows % kRows == 0 && cols % (2 * kCols) == 0 && kernels::get_mma_card().cc >= 80;
+}
 
 void run_mxfp4_product(const Mxfp4Product& p, void* stream) {
     kernels::check_arguments(p.expert && p.start && p.x && (p.out || p.out_x) && p.n > 0 && p.n <= kMostExperts &&

@@ -1,6 +1,6 @@
 // include/strata/common/kernels/prefill/moe_mxfp4_i8.hpp - the product of many MXFP4 experts with their tokens in one
-// launch, on int8 tensor cores (CUDA).  It computes llama.cpp's MMQ sums value for value, but reads each expert where it
-// is, each activation row once for all of the entries that share it, and can write the next product's input itself.
+// launch, on int8 tensor cores (CUDA).  It computes llama.cpp's MMQ sums value for value, but reads each expert where
+// it is, lets entries share a row of activations, and can write the next product's input itself.
 #pragma once
 
 #include <cstddef>
@@ -26,8 +26,8 @@ struct Mxfp4Product {
 
 inline constexpr int kMostExperts = 1024;
 
-/// Tells whether run_mxfp4_product takes matrices of this size.
-constexpr bool takes_mxfp4_product(int64_t rows, int64_t cols) { return rows % 128 == 0 && cols % 256 == 0; }
+/// Tells whether run_mxfp4_product takes matrices of this size on the current GPU: from sm_80 on.
+bool takes_mxfp4_product(int64_t rows, int64_t cols);
 void run_mxfp4_product(const Mxfp4Product& p, void* stream);
 
 }  // namespace strata::prefill

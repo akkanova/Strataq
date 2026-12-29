@@ -142,7 +142,8 @@ public:
     /// Moves the recurrent state past the first `n` tokens of the last run's window that started at `row`.
     void keep_tokens(const ConversationState& c, int n, int row = 0);
     /// Gets the scores of every vocabulary token to follow token `token` + i of the last run (of its last chunk, for a
-    /// prompt), for i < `n` (at most kWindowTokens): rows of Geometry::n_vocab floats on the GPU, valid until the next call.
+    /// prompt), for i < `n` (at most kWindowTokens): rows of Geometry::n_vocab floats on the GPU, valid until the next
+    /// call.
     const float* compute_logits(int token, int n);
     /// Copies the routed experts of the step's windows to `ids`, [layers][kWindowTokens][n_expert_used] (-1 in the
     /// layers without experts; other cards' layers mean nothing), once the queued work is done.
@@ -248,13 +249,15 @@ private:
     void normalize(float* x, const float* norm, int n);
     /// update_ = ff_down * activation(ff_up * x_): a dense layer's feed-forward, or the shared expert's.
     void run_dense(const LayerWeights& w, int n);
-    /// Routes the tokens by routed_x_ into `ids` and has the CPU start on its experts, and in a step the lender.  That
+    /// Routes the tokens by routed_x_ into `ids`, and in a step has the CPU and the lender start on their experts.  That
     /// comes before the layer's mixer, so that they compute while the GPU runs the mixer and the shared expert.
     void start_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids);
     /// Queues the request to the CPU for its experts of the `n` tokens.
     void ask_cpu(size_t layer, int n, const int32_t* ids);
-    /// Computes the GPU's experts, unless they are staged_experts_', and adds the output of all of them to update_.
+    /// Computes the GPU's experts of a step and adds the output of all of them to update_.
     void finish_experts(const MoeWeights& w, size_t layer, int n, const int32_t* ids);
+    /// Adds the lender's outputs to expert_sums_, and what the layer makes of those to update_.
+    void add_expert_sums(const MoeWeights& w, size_t layer, int n);
     /// Computes the GPU's experts into expert_sums_, a prompt's for some of its tokens at a time.
     void run_grouped_experts(const MoeWeights& w, size_t layer, int n, const int32_t* ids);
     void copy_state(const ConversationState::Gdp& to, const ConversationState::Gdp& from);
@@ -297,7 +300,6 @@ private:
     static constexpr int kMostChunks = 64;       ///< of a prompt's run
     TokenRows own_rows_, lent_rows_;             ///< of max_tokens_, and lend_prompt_rows'
     TokenRows rows_;                             ///< the ones that the run uses
-    int n_chunks_ = 1;                           ///< of the prompt's run
     int chunk_ = 0, chunk_row_ = 0;              ///< the chunk that runs, and its first token in the run
     // rows_' from chunk_row_ on (TokenRows)
     float *streams_ = nullptr, *update_ = nullptr, *latent_ = nullptr, *expert_weights_ = nullptr,

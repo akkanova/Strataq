@@ -169,7 +169,8 @@ struct StagedReluExperts::Buffers {
                     ok = ok && core::gpu_stream_wait_event(copies, computed[s]);
                 on = copies;
             }
-            ok = ok && core::gpu_copy_2d_async(stage[s] + i * get_stride(l), l.bytes, place.at, l.bytes, l.bytes, 1, on);
+            uint8_t* const to = stage[s] + i * get_stride(l);
+            ok = ok && core::gpu_copy_2d_async(to, l.bytes, place.at, l.bytes, l.bytes, 1, on);
         }
         if (any_in_ram)
             ok = ok && core::gpu_event_record(filled[s], copies) && core::gpu_stream_wait_event(stream, filled[s]);
@@ -266,9 +267,9 @@ bool StagedReluExperts::init(const std::vector<NativeExpertLayout>& layouts, int
     bool ok = b.copies && b.add(b.x_q8, mmq::q8_bytes(max_tokens, l.n_embd)) &&
               b.add(b.inner_q8, mmq::q8_bytes(kGroupEntries, l.n_ff)) &&
               b.add(b.rows, (size_t) (kGroupEntries * l.n_embd) * sizeof(float)) &&
-              // per part of an expert its address and its start in the group, whose end follows; per entry its token and
-              // its place
-              b.add(b.tables, parts * (sizeof(unsigned long long) + 2 * sizeof(int32_t)) + 2 * entries * sizeof(int32_t));
+              // per part of an expert its address and its start in the group, whose end follows; per entry its token
+              // and its place
+              b.add(b.tables, parts * sizeof(unsigned long long) + 2 * (parts + entries) * sizeof(int32_t));
     for (int s = 0; ok && s < kStages && (any_in_ram || needs_mmq); ++s)
         // (zeroed: a matrix's last tile reads past its end, where a random scale could be NaN)
         ok = b.add(b.stage[s], b.stage_bytes) && core::gpu_memset_async(b.stage[s], 0, b.stage_bytes, b.copies) &&
@@ -287,8 +288,9 @@ bool StagedReluExperts::init(const std::vector<NativeExpertLayout>& layouts, int
     return false;
 }
 
-void StagedReluExperts::run(const NativeExpertLayout& l, const int32_t* ids, int n_tok, int k, const ExpertPlace* places,
-                            int n_expert, const float* x, const float* weights, float* sums, void* stream) {
+void StagedReluExperts::run(const NativeExpertLayout& l, const int32_t* ids, int n_tok, int k,
+                            const ExpertPlace* places, int n_expert, const float* x, const float* weights, float* sums,
+                            void* stream) {
     Buffers& b = *b_;
     const size_t n = (size_t) (n_tok * k);
     const bool in_place = is_read_in_place(l);

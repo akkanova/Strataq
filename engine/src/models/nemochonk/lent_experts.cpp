@@ -100,8 +100,8 @@ bool LentExperts::set_addresses(std::vector<const uint8_t*> at, std::string& err
 
 void LentExperts::send(const ExpertRequest& request, int first, int n, void* stream) {
     const size_t entry = (size_t) first * (size_t) k_;
-    copy_request(request, {sent_.x + (size_t) first * (size_t) dim_, sent_.weights + entry, sent_.ids + entry}, n * dim_,
-                 n * k_, stream);
+    const ExpertRequest to{sent_.x + (size_t) first * (size_t) dim_, sent_.weights + entry, sent_.ids + entry};
+    copy_request(request, to, n * dim_, n * k_, stream);
     core::gpu_event_record(asked_, stream);
 }
 

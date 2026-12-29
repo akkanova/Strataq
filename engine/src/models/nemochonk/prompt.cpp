@@ -3,8 +3,8 @@
 // A run's tokens go through each layer in chunks, whose size bounds the work buffers.  Only what a token keeps from one
 // layer to the next is there for the whole run (TokenRows), and the layer's experts are computed for all of the run's
 // tokens together.  So those in RAM, which take the GPU's link longer than anything else, are copied once a run.  (That
-// is the design of Basalt-Ampere's prompt passes.)  They are copied and computed on a stream of their own, while the GPU
-// runs the mixer and the shared expert of every chunk.
+// is the design of Basalt-Ampere's prompt passes.)  They are copied and computed on a stream of their own, while the
+// GPU runs the mixer and the shared expert of every chunk.
 #include "strata/models/nemochonk/model.hpp"
 
 #include "strata/base/gpu/on_device.hpp"
@@ -74,7 +74,6 @@ bool Model::read(const Window& window, const int32_t* tokens, PictureRows pictur
     }
     kernels::check_arguments(window.n <= rows_.tokens && chunks.size() <= (size_t) kMostChunks, "Model::read");
 
-    n_chunks_ = (int) chunks.size();
     const size_t bytes = (size_t) window.n * (size_t) get_hand_off_floats() * sizeof(float);
     pending_ = {};
     if (lb_ == 0)
@@ -123,16 +122,19 @@ void Model::read_layer(const std::vector<Chunk>& chunks, size_t layer, const Pro
     const LayerWeights& w = weights_.layers()[layer];
     const Layer kind = geometry().layers[layer];
     const bool has_experts = kind.ff == FeedForward::Moe;
+    const int n = chunks.back().get_end();
     if (has_experts) {   // (they read the residual from before the mixer)
         for_each_chunk(chunks, [&](const Chunk& c) {
             step_residual({}, {w.moe.read, w.moe.norm, routed_x_}, c.window.n);
             start_experts(w.moe, layer, c.window.n, expert_ids_);
         });
         core::gpu_event_record(routed_, stream_);
+        use_rows(rows_, 0);
+        if (needs_cpu(layer))
+            ask_cpu(layer, n, expert_ids_);
     }
     for_each_chunk(chunks, [&](const Chunk& c) {
-        const int n = c.window.n;
-        step_residual({w.mixer.read, w.mixer.norm, x_}, {}, n);
+        step_residual({w.mixer.read, w.mixer.norm, x_}, {}, c.window.n);
         run_mixer({c.window}, layer);
         if (kind.mixer == Mixer::Gdp)
             for (const PromptRun::Point& p : prompt.points)
@@ -141,15 +143,19 @@ void Model::read_layer(const std::vector<Chunk>& chunks, size_t layer, const Pro
         write_next(w.mixer);
         if (kind.ff == FeedForward::None)
             return;
-        step_residual({w.ff.read, w.ff.norm, x_}, {}, n);
-        run_dense(w, n);
+        step_residual({w.ff.read, w.ff.norm, x_}, {}, c.window.n);
+        run_dense(w, c.window.n);
         write_next(w.ff);
     });
     if (!has_experts)
         return;
     if (is_staged(layer))
-        compute_staged_experts(w.moe, layer, chunks.back().get_end());
-    for_each_chunk(chunks, [&](const Chunk& c) { finish_experts(w.moe, layer, c.window.n, expert_ids_); });
+        compute_staged_experts(w.moe, layer, n);
+    else
+        for_each_chunk(chunks, [&](const Chunk& c) { run_grouped_experts(w.moe, layer, c.window.n, expert_ids_); });
+    if (needs_cpu(layer))
+        cpu_experts_->add_answer(card_, rows_.expert_sums, n, stream_);
+    for_each_chunk(chunks, [&](const Chunk& c) { add_expert_sums(w.moe, layer, c.window.n); });
 }
 
 void Model::compute_staged_experts(const MoeWeights& w, size_t layer, int n) {

@@ -54,7 +54,8 @@ bool Model::load(int64_t lb, int64_t le, int max_tokens, int64_t context, int de
     const size_t T = (size_t) std::max(max_tokens, kWindowTokens), N = (size_t) g.n_embd,
                  channels = (size_t) g.gdp_conv_channels(), attention = (size_t) (g.n_head * g.head_dim),
                  widest = std::max({(size_t) g.n_ff, (size_t) g.n_ff_exp, attention, 2 * N}),
-                 K = (size_t) g.n_expert_used, most = std::max(T, (size_t) most_tokens), experts = (g.layers.size() + 1) * (size_t) g.n_expert;
+                 K = (size_t) g.n_expert_used, most = std::max(T, (size_t) most_tokens),
+                 experts = (g.layers.size() + 1) * (size_t) g.n_expert;
     // the most entries that native_expert_grouped and run_relu_experts compute at once, in any layer, as the layers of
     // a card may change
     size_t grouped = (size_t) kWindowTokens * K, prompt_grouped = 0;   // (the drafter's too)
@@ -224,7 +225,6 @@ bool Model::run(const std::vector<Window>& windows, const int32_t* tokens, Pictu
     if (n > kWindowTokens) {
         const bool ok = read(windows[0], tokens, pictures, from, to, prompt);
         reads_prompt_ = false;
-        n_chunks_ = 1;
         use_rows(own_rows_, 0);
         return ok;
     }
@@ -437,7 +437,7 @@ void Model::start_experts(const MoeWeights& w, size_t layer, int n, int32_t* ids
         if (!reads_prompt_)   // (a prompt's needs the experts on the host: compute_staged_experts)
             lender->compute(layer, n, nullptr);
     }
-    if (needs_cpu(layer) && n_chunks_ == 1)
+    if (needs_cpu(layer) && !reads_prompt_)   // (read_layer asks for all of a prompt's tokens at once)
         ask_cpu(layer, n, ids);
 }
 
@@ -447,17 +447,17 @@ void Model::ask_cpu(size_t layer, int n, const int32_t* ids) {
 }
 
 void Model::finish_experts(const MoeWeights& w, size_t layer, int n, const int32_t* ids) {
-    const Geometry& g = geometry();
-    const int latent = (int) g.latent_dim;
-    if (!is_staged(layer))
-        run_grouped_experts(w, layer, n, ids);
-    if (needs_cpu(layer) && n_chunks_ > 1)   // (it answers one request at a time)
-        ask_cpu(layer, n, ids);
+    run_grouped_experts(w, layer, n, ids);
     if (needs_cpu(layer))
         cpu_experts_->add_answer(card_, expert_sums_, n, stream_);
+    add_expert_sums(w, layer, n);
+}
+
+void Model::add_expert_sums(const MoeWeights& w, size_t layer, int n) {
+    const Geometry& g = geometry();
     if (LentExperts* const lender = find_lender(layer))
         lender->add_answer(expert_sums_, chunk_row_, n, stream_);
-    kernels::rms_norm_weighted(expert_sums_, w.routed_norm, n, latent, (float) g.rms_eps, stream_);
+    kernels::rms_norm_weighted(expert_sums_, w.routed_norm, n, (int) g.latent_dim, (float) g.rms_eps, stream_);
     multiply(w.latent_up, expert_sums_, wide_, n);
     kernels::add_inplace(update_, wide_, (int64_t) n * g.n_embd, stream_);
 }

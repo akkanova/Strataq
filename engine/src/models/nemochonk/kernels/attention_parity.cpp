@@ -195,9 +195,8 @@ void test_attend(const Conversation& c, int64_t first, size_t n_tok, const Ids& 
     if (n_tok <= kStep)
         return;
     check_close(together, want, 5e-3, what);   // (a prompt's kernel rounds the queries to FP16, as the keys are)
-    const size_t part = (kStep + 1) * row;
-    const Floats in_parts = run(kStep + 1);
-    check(same_bits(Floats(in_parts.begin(), in_parts.begin() + part), Floats(together.begin(), together.begin() + part)),
+    const auto get_first_part = [&](const Floats& all) { return Floats(all.begin(), all.begin() + (kStep + 1) * row); };
+    check(same_bits(get_first_part(run(kStep + 1)), get_first_part(together)),
           what + ": the same bits with fewer others");
 }
 

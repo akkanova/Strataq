@@ -7,8 +7,8 @@
 
 namespace strata::nemochonk {
 
-/// Splits `n` tokens into chunks of at most `most`, one of which ends after each of `ends` (rising, from 1 to n): as few
-/// as that allows, and between two of the ends of about the same size, as a small chunk takes the GPU longer a token.
+/// Splits `n` tokens into chunks of at most `most`, one of which ends after each of `ends` (rising, from 1 to n): as
+/// few as that allows, and between two of the ends of about the same size, as a small chunk takes the GPU longer a token.
 /// Gets their sizes.
 inline std::vector<int> split_into_chunks(int n, int most, std::vector<int> ends) {
     ends.push_back(n);

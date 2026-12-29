@@ -2,6 +2,7 @@
 #include "strata/models/nemochonk/kernels/gdp.hpp"
 
 #include "strata/common/kernels/launch_check.hpp"
+#include "strata/common/kernels/mma_card.hpp"
 #include "strata/models/common/kernels/gdn_out_gate.cuh"
 
 #include <cuda_runtime.h>
@@ -106,10 +107,10 @@ gdp_scan_kernel(float* __restrict__ state, GdpRows rows, const float* __restrict
 }
 
 #if !defined(__HIPCC__)
-// ---- many tokens (CUDA) ---------------------------------------------------------------------------------------------
+// ---- many tokens (CUDA from sm_80 on, whose copies to shared memory run beside the arithmetic) ----------------------
 //
-// A token's updates follow one another, so what counts is how long one takes.  Here a head's value columns, which do not
-// depend on each other, are spread over kParts blocks, and a column's rows over 16 lanes of one warp, which add up
+// A token's updates follow one another, so what counts is how long one takes.  Here a head's value columns, which do
+// not depend on each other, are spread over kParts blocks, and a column's rows over 16 lanes of one warp, which add up
 // without a barrier.  The gate and the norm, which need a head's whole output, follow in a kernel of their own.
 
 constexpr int kParts = 4, kColumns = V / kParts, kLaneRows = K / 16;
@@ -123,6 +124,7 @@ struct ScanStage {
     float decay[kStageTokens], beta[kStageTokens][U];
 };
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 template <int BYTES> __device__ __forceinline__ void fetch(void* to, const void* from) {
     const unsigned at = (unsigned) __cvta_generic_to_shared(to);
     if constexpr (BYTES == 16)
@@ -163,10 +165,12 @@ __device__ __forceinline__ float add_up_column(float part) {
         part += __shfl_xor_sync(0xffffffffu, part, lanes);
     return part;
 }
+#endif
 
 /// Block (part, head) runs kColumns columns of one head; `y` gets state^T q.
 __global__ void __launch_bounds__(V * kRowGroups)
 gdp_scan_long_kernel(float* __restrict__ state, GdpRows rows, float* __restrict__ y, int n_tok) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     __shared__ ScanStage stages[2];
     const int part = blockIdx.x, head = blockIdx.y, tid = threadIdx.x;
     const int group = tid % 16, col = tid / 16;
@@ -209,6 +213,7 @@ gdp_scan_long_kernel(float* __restrict__ state, GdpRows rows, float* __restrict_
     }
     mine[0] = s[0];
     mine[1] = s[1];
+#endif
 }
 
 /// Gates and normalizes gdp_scan_long_kernel's outputs; a warp a token and head.
@@ -240,7 +245,7 @@ void gdp_scan(float* state, const GdpRows& rows, const float* gamma, float eps, 
               void* stream) {
     check_arguments(state && rows.qkv && rows.decay && rows.beta && (!y || (rows.z && gamma)) && n_tok > 0, "gdp_scan");
 #if !defined(__HIPCC__)
-    if (n_tok > kStepTokens && y && write_state) {
+    if (n_tok > kStepTokens && y && write_state && kernels::get_mma_card().cc >= 80) {
         gdp_scan_long_kernel<<<dim3(kParts, H), V * kRowGroups, 0, (cudaStream_t) stream>>>(state, rows, y, n_tok);
         gdp_finish_kernel<<<(n_tok * H + 7) / 8, 256, 0, (cudaStream_t) stream>>>(rows.z, gamma, eps, y, n_tok * H);
         check_launch("gdp_scan");

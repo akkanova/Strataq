@@ -225,7 +225,8 @@ void test_staged_experts(int up_type, int d_type) {
         addresses.push_back((unsigned long long) p.at);
     std::uniform_real_distribution<float> uniform(0.1f, 1.0f);
     const Floats weights = make_floats(ids.size(), [&] { return uniform(rng); });
-    const Floats in_step = add_up_entries(run_step_kernel(L, ids, n_tok, per_token, addresses, x), ids, nowhere, weights);
+    const Floats in_step =
+        add_up_entries(run_step_kernel(L, ids, n_tok, per_token, addresses, x), ids, nowhere, weights);
     Floats rows;
     for (int entry = 0; entry < n; ++entry) {
         const int e = ids[(size_t) entry];

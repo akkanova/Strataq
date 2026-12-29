@@ -1,9 +1,9 @@
 // include/strata/common/kernels/prefill/staged_relu_experts.hpp - a prompt's routed experts without a gate matrix
-// (Mistral 5 NemoChonk's) on NVIDIA's int8 tensor cores: MXFP4 ones through moe_mxfp4_i8.hpp, others through llama.cpp's
-// MMQ kernels (moe_mmq.hpp).
+// (Mistral 5 NemoChonk's) on NVIDIA's int8 tensor cores: MXFP4 ones through moe_mxfp4_i8.hpp, others through
+// llama.cpp's MMQ kernels (moe_mmq.hpp).
 //
-// Each expert that the tokens use is read once and multiplied with all of its tokens: in the GPU's pool, or after a copy
-// from RAM into a staging buffer, which runs beside the products of earlier experts.  (native_expert_grouped reads an
+// Each expert that the tokens use is read once and multiplied with all of its tokens: in the GPU's pool, or after a
+// copy from RAM into a staging buffer, which runs beside the products of earlier experts.  (native_expert_grouped reads an
 // expert's weights again for every token, over PCIe when they are in RAM.)
 #pragma once
 

@@ -116,7 +116,8 @@ public:
         check(m.get_most_prompt_tokens() == n, "memory for a long run");
         int layers = 0;
         PromptRun prompt{{{at, &copy}}, false, [&](double) { return ++layers > 0; }};
-        check(m.run({{&states_[0], first, 0, n, true}}, tokens.data(), nullptr, nullptr, nullptr, prompt), "a long run");
+        check(m.run({{&states_[0], first, 0, n, true}}, tokens.data(), nullptr, nullptr, nullptr, prompt),
+              "a long run");
         check(layers == m.geometry().n_layers(), "it asks before each layer whether to go on");
         const float* const scores = m.compute_logits((n - at) / 2 - 1, 1);   // (the last chunk has half of the rest)
         m.wait();

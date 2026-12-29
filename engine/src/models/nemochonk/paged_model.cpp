@@ -304,6 +304,7 @@ public:
         facts.row_bytes = (uint64_t) g.n_embd * sizeof(float);
         facts.lends_for_prompts = facts.adapts_lent_experts = true;
         facts.points_while_reading = kPointsInRun;
+        facts.keeps_read_start = true;   // (get_state_copy)
         std::vector<uint64_t> sizes = facts.expert_bytes;
         std::erase(sizes, 0);
         facts.swaps_across_layers = o.swaps_across_layers && models.size() == 1 && !sizes.empty() &&
@@ -1175,7 +1176,7 @@ int run_paged_engine(int argc, char** argv) {
     if (!serve::open_ram_pool(kProgram, settings, files, kRamHeadroom, kStagedExperts, paged.get_whole_layout(), cards,
                               paged.facts.expert_bytes, paged.facts.n_expert, get_ranking(weights, -1), pages, 0, ram,
                               err) ||
-        !cpu.start(weights, ram, std::max(o.prompt_tokens, kWindowTokens), stages.devices, err))
+        !cpu.start(weights, ram, std::max({o.prompt_tokens, o.prompt_ceiling, kWindowTokens}), stages.devices, err))
         return fail(err);
     for (size_t k = 0; k < models.size(); ++k) {
         models[k].set_cpu_experts(&cpu, k, cpu_takes_ram);
