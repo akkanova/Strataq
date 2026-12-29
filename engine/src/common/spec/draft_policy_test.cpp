@@ -82,6 +82,12 @@ void test_costs() {
     const double before = costs.get_ms(3);
     costs.observe(3, 5000);
     check(costs.get_ms(3) < 1.3 * before, "one slow step changes little");
+    CostLine cold(0.15);   // the first steps are slow while the experts are loaded
+    for (const double ms : {30.0, 35.0, 70.0, 90.0})
+        cold.observe(ms > 50 ? 3 : 1, ms);
+    for (int i = 0; i < 200; ++i)
+        cold.observe(1 + i % 2, line(10, 3)(1 + i % 2));
+    check(cold.get_ms(3) < 17.5, "a size that was dear at the start gets cheaper with the others, without a new trial");
     for (int i = 0; i < 100; ++i)
         costs.observe(1 + i % 3, 2 * line(10, 3)(1 + i % 3));
     check(costs.get_ms(8) > 52, "when the small sizes get dearer, so does one that is not measured any more");

@@ -24,8 +24,9 @@
 
 namespace strata::spec {
 
-/// How long something takes by its size: a straight line through the measured times, and for a size that was measured
-/// often mostly its own time.  A size's cost thus follows the others' when all get slower, as with a longer text.
+/// How long something takes by its size.  Every measurement moves a scale that all sizes share, so that a size's cost
+/// follows when all get slower, as with a longer text; each size has its own cost in that scale, which is on a straight
+/// line through the others' unless it was measured lately.  (Basalt-Ampere's policy has such a scale too.)
 class CostLine {
 public:
     static constexpr int kMost = 16;   ///< sizes from 1 to this
@@ -43,11 +44,13 @@ public:
     bool is_beyond(int n) const;
 
 private:
-    double get_line_ms(double n) const;
+    /// Gets the cost of `n` in units of scale_, and the line's.
+    double get_cost(int n) const;
+    double get_line(int n) const;
 
-    double first_slope_;
-    std::array<double, kMost + 1> ms_{}, weight_{};   ///< by size: the mean time; its weight, which fades
-    std::array<int, kMost + 1> count_{};
+    double first_slope_, scale_ = 1;
+    std::array<double, kMost + 1> own_{}, weight_{};   ///< by size: the measured cost, and how much it counts now
+    std::array<int, kMost + 1> count_{};               ///< by size: the measurements
 };
 
 /// Where a window's guesses come from.
@@ -92,8 +95,8 @@ public:
     int choose_chain(int guesses, double chance, int n, int match) const;
 
     void observe(const WindowOutcome& o);
-    /// Readies what was learned for another text: the costs stay, but the shares of kept guesses count for little, so
-    /// that lookups that failed are tried again, and the drafter does not pause.
+    /// Readies what was learned for another text: the costs stay, but the shares of kept guesses count for less, so that
+    /// lookups that failed are tried again, and the drafter does not pause.
     void change_text();
 
     double get_ms_per_token() const;

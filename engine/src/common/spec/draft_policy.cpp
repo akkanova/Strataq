@@ -7,12 +7,14 @@
 namespace strata::spec {
 namespace {
 
-constexpr double kCostFade = 0.98;      // of a size's weight with each measurement of any size
-constexpr double kOwnCostAfter = 8;     // measurements after which a size's own time counts as much as the line
+constexpr double kScaleShare = 0.05;    // by which each step moves the scale of the costs
+constexpr double kMostWeight = 20;      // of a size's measurements, each of which weighs 1
+constexpr double kCostFade = 0.985;     // of the weights with each step, so that a size measured dear once is tried again
+constexpr double kLineWeight = 5;       // of the line in a size's cost
 constexpr double kRateFade = 0.97;      // of the drafter's tokens and ms with each step
-constexpr double kGuessFade = 0.98, kLookupFade = 0.97;   // of the counted guesses with each window
-constexpr double kForget = 0.99;         // of the same with each step, so that what failed is tried again
-constexpr double kFirstGuessWeight = 6, kFirstLookupWeight = 4;
+constexpr double kGuessFade = 0.995, kLookupFade = 0.97;   // of the counted guesses with each window
+constexpr double kForget = 0.99;         // of the lookups' with each step, so that what failed is tried again
+constexpr double kFirstGuessWeight = 4, kFirstLookupWeight = 4;
 constexpr double kMargin = 0.03;        // by which a lookup must beat the drafter
 constexpr double kNewSizeDiscount = 0.8;   // a window larger than all before is tried when it may pay
 constexpr int kTrialSteps = 24, kPauseSteps = 128;   // of the drafter
@@ -27,16 +29,18 @@ constexpr double kChanceEdges[] = {0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.995};
 double CostLine::observe(int n, double ms) {
     n = std::clamp(n, 1, kMost);
     const size_t i = (size_t) n;
-    if (is_measured()) {
-        const double expected = get_ms(n);
+    if (!is_measured()) {
+        scale_ = ms / get_cost(n);
+    } else {
         // (a size's first step captures its graph in some engines, which says nothing about its cost)
-        ms = count_[i] == 0 ? std::min(ms, expected) : std::min(ms, 2 * expected);
+        ms = std::min(ms, (count_[i] == 0 ? 1 : 2) * get_ms(n));
+        scale_ += (ms / get_cost(n) - scale_) * kScaleShare;
     }
+    ++count_[i];
     for (double& w : weight_)
         w *= kCostFade;
-    weight_[i] += 1;
-    ms_[i] += (ms - ms_[i]) / std::min(weight_[i], 10.0);
-    ++count_[i];
+    weight_[i] = std::min(weight_[i] + 1, kMostWeight);
+    own_[i] += (ms / scale_ - own_[i]) / weight_[i];
     return ms;
 }
 
@@ -48,16 +52,17 @@ bool CostLine::is_beyond(int n) const {
     return std::none_of(count_.begin() + n, count_.end(), [](int count) { return count > 1; });
 }
 
-double CostLine::get_ms(int n) const {
-    n = std::clamp(n, 1, kMost);
-    const double w = weight_[(size_t) n], line = get_line_ms(n);
-    return (w * ms_[(size_t) n] + kOwnCostAfter * line) / (w + kOwnCostAfter);
+double CostLine::get_ms(int n) const { return scale_ * get_cost(std::clamp(n, 1, kMost)); }
+
+double CostLine::get_cost(int n) const {
+    const double w = weight_[(size_t) n];
+    return (w * own_[(size_t) n] + kLineWeight * get_line(n)) / (w + kLineWeight);
 }
 
-double CostLine::get_line_ms(double n) const {
+double CostLine::get_line(int n) const {
     double w = 0, x = 0, y = 0, xx = 0, xy = 0;
     for (int i = 1; i <= kMost; ++i) {
-        const double wi = std::min(weight_[(size_t) i], 16.0), yi = ms_[(size_t) i];
+        const double wi = weight_[(size_t) i], yi = own_[(size_t) i];
         w += wi;
         x += wi * i;
         y += wi * yi;
@@ -134,8 +139,6 @@ int DraftPolicy::choose_chain(int guesses, double chance, int n, int match) cons
 }
 
 void DraftPolicy::observe(const WindowOutcome& o) {
-    for (Share& s : guesses_)
-        s.add(0, false, kForget);
     for (Share& s : lookups_)
         s.add(0, false, kForget);
     if (o.step_ms > 0) {
@@ -167,7 +170,7 @@ void DraftPolicy::change_text() {
             if (const double n = s.kept + s.lost; n > most)
                 s.add(0, false, most / n);
     };
-    fade(guesses_, 6);
+    fade(guesses_, 30);
     fade(lookups_, 1);
     fade(chains_, 1);
     drafting_ = {};
@@ -183,7 +186,8 @@ void DraftPolicy::Rate::add(int more_tokens, double more_ms) {
 }
 
 double DraftPolicy::get_guess_rate(double p) const {
-    return guesses_[get_chance_class(p)].get(std::clamp(p, 0.0, 1.0), kFirstGuessWeight);
+    // (drafters are too sure: Mistral 5 Nano's and Qwen4's guesses with p = 0.6 were kept 0.3 of the time)
+    return guesses_[get_chance_class(p)].get(std::pow(std::clamp(p, 0.0, 1.0), 1.5), kFirstGuessWeight);
 }
 
 double DraftPolicy::get_lookup_rate(GuessSource source, int match) const {
