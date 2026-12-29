@@ -254,7 +254,8 @@ constexpr SettingInfo kSettings[] = {
     {"ram-mib", Int, Shared, Default,
      "Sets the RAM's pool in MiB. Default: the room the RAM has.", true},
     {"remote-experts", Text, Shared, Default,
-     "Lets a card compute experts of other cards' layers in one hop: auto, on or off. Default auto."},
+     "Lets a card compute experts of other cards' layers in one hop: auto, on or off. Default auto. With layer-split "
+     "auto, off makes Qwen4-35B-A3B and Mistral 5 Nano split the layers instead of having one card run them all."},
     {"route-prior-pct", Int, Shared, Experimental,
      "Treats experts already on the GPU as this many percent more likely when a token's experts are picked. "
      "Changes answers. Default 0.", true},

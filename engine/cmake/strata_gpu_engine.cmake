@@ -215,6 +215,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/models/qwen38/layer.cpp src/models/qwen38/residual.cpp src/models/qwen38/session.cpp
     src/models/qwen38/native_head.cpp
     src/models/qwen38/native_dense.cpp src/models/qwen38/verify.cpp src/models/qwen38/mtp.cpp
+    src/models/qwen38/lent_window.cpp
     src/models/qwen38/conversation_state.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(strata_engine PUBLIC strata_core strata_kernels strata_kernels_cpu strata_state strata_split
@@ -1111,6 +1112,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(cpu_lane_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME cpu_lane_test COMMAND cpu_lane_test)
   set_tests_properties(cpu_lane_test PROPERTIES TIMEOUT 60)
+  add_executable(lent_window_test src/models/qwen38/lent_window_test.cpp)
+  target_include_directories(lent_window_test PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(lent_window_test PRIVATE strata_engine ${_strata_gpu_runtime_target})
+  add_test(NAME lent_window_test COMMAND lent_window_test)
+  set_tests_properties(lent_window_test PROPERTIES TIMEOUT 120)
 
   add_executable(router_top10_parity src/common/kernels/router_top10_parity.cpp)
   target_include_directories(router_top10_parity PRIVATE ${_strata_gpu_include_directories})
@@ -1262,17 +1268,17 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(base_settings_test PRIVATE include)
   add_test(NAME base_settings_test COMMAND base_settings_test)
 
+  add_executable(platform_job_thread_test src/base/platform/job_thread_test.cpp)
+  target_include_directories(platform_job_thread_test PRIVATE include)
+  target_link_libraries(platform_job_thread_test PRIVATE Threads::Threads)
+  add_test(NAME platform_job_thread_test COMMAND platform_job_thread_test)
+
   # read_pieces: merged unbuffered reads return the bytes a plain read gives (CPU only).
   add_executable(platform_piece_reads_test src/base/platform/piece_reads_test.cpp)
   target_link_libraries(platform_piece_reads_test PRIVATE strata_engine)
   add_test(NAME platform_piece_reads_test COMMAND platform_piece_reads_test)
 
   # The required pinned buffers (pin_budget.hpp) against a simulated ceiling; skips without a GPU.
-  add_executable(platform_job_thread_test src/base/platform/job_thread_test.cpp)
-  target_include_directories(platform_job_thread_test PRIVATE include)
-  target_link_libraries(platform_job_thread_test PRIVATE Threads::Threads)
-  add_test(NAME platform_job_thread_test COMMAND platform_job_thread_test)
-
   add_executable(pin_budget_test src/base/gpu/pin_budget_test.cpp)
   target_link_libraries(pin_budget_test PRIVATE strata_core ${_strata_gpu_runtime_target})
   add_test(NAME pin_budget_test COMMAND pin_budget_test)

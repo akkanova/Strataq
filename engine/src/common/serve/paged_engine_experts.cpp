@@ -151,8 +151,10 @@ bool PagedEngine::can_adapt_later() const {
 }
 
 void PagedEngine::adapt_while_guessing() {
-    if (!std::exchange(adapt_due_, false))
+    // (making room for the guesses may have evicted a drafter's expert since the last step)
+    if (!adapt_due_ || !can_adapt_later())
         return;
+    adapt_due_ = false;
     if (facts_.adapts_beside_guessing)
         adapt_thread_.run([this] { adapt_late(); });
     else

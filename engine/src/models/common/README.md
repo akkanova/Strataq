@@ -8,7 +8,9 @@ Layer 2: code that several model families share. Headers: `engine/include/strata
 - `cpu_lane.hpp`: the paged engines' CPU-expert service. The GPU decides which of a layer's experts it computes,
   from its own residency table, and posts the rest to a mailbox in mapped host memory (`LaneMailbox`). A service
   thread (`CpuExpertLane`) computes them and sums each token's rows; the GPU waits only where it adds that sum to
-  its own. `cpu_lane_test.cpp` runs it end to end without a model.
+  its own. `cpu_lane_test.cpp` runs it end to end without a model. Other GPUs, its helpers, can answer the same
+  requests with the experts they hold; the Qwen models' `LentWindow` does.
+- `empty_part.hpp`: a conversation's part on a GPU that runs no layers but lends experts.
 - `dense_weights.hpp`, `row_sampler.hpp` and `one_gpu_model.hpp`: what a simple engine needs besides its model's own
   steps: loading the weights that every token uses (by layer, for a layer split), drawing a step's tokens, and the parts
   of `PagedModel` that it has no use for. `strata-nemochonk` uses `TextModel`; `strata-glimmer` uses `OneGpuModel`,

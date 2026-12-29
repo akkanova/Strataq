@@ -525,7 +525,8 @@ Where the time went, and what changed:
 - **The second card.** With the layers split, the cards wait for each other: with layers 0-8 on the 3060
   (`--layer-split 9`), a step took 15.9 ms (commit dd6ecb895). With `--layer-split auto` the 3080 runs every layer,
   and the 3060 computes the popular experts it holds (`LentExperts`) at the same time: 13.9 ms. Only 3 KB a token go
-  over its slow link for each layer. Qwen and DeepSeek lend experts too, but theirs do not follow the use
+  over its slow link for each layer. Qwen4-35B-A3B [does the same](#qwen4-35b-a3b-on-that-pc-29-december-2026).
+  Qwen3.8 and DeepSeek lend experts too, but between cards that split the layers, and theirs do not follow the use
   (`PagedModelFacts::adapts_lent_experts`): nobody has measured that.
 - **Learning the popular experts.** A prompt's experts now count like an answer's, and the pools take in up to 64
   experts a round instead of 8 (`choose_adaption`). How fast the counts fade was chosen anew with the real model.

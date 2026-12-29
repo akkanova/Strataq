@@ -270,9 +270,13 @@ private:
     /// where a hop beats the CPU (is_hop_wanted).  The experts it no longer holds leave now; the start-up fill brings
     /// in the others while it runs.
     void place_card_experts(bool lend);
-    /// Places the sorted `experts` on the GPUs, then `ram` in RAM, as many as fit. RAM first makes room for experts
-    /// no GPU holds. Lent experts count as held on a GPU. Each pool keeps only its list until null restores its usual
-    /// ranking (pinned_, ram_placed_). Returns false (and `err`) when an expert failed to load.
+    /// Chooses the card for each expert of `ranking` that fits (place_experts) and sets holder_ to it; with `lend` off
+    /// or while the cards lend nothing, an empty choice: each card's layers' experts are its own.
+    strata::core::ExpertPlacement spread_experts(const std::vector<strata::core::ExpertKey>& ranking, bool lend);
+    /// Places the sorted `experts` on the GPUs, lending those that their own card has no room for, then `ram` in RAM,
+    /// as many as fit. RAM first makes room for experts no GPU holds. Lent experts count as held on a GPU. Each pool
+    /// keeps only its list until null restores its usual ranking (pinned_, ram_placed_). Returns false (and `err`) when
+    /// an expert failed to load.
     bool pin_experts(const std::vector<strata::core::ExpertKey>* experts,
                      const std::vector<strata::core::ExpertKey>* ram, std::string& err);
     /// Fills the pools with the experts pin_experts gave them, until none can take more, and publishes where they are;
@@ -293,6 +297,9 @@ private:
     bool is_hop_wanted(const PagedCard& holder) const;
     /// Gets the layer cut: the first layer of each card after the first.
     std::vector<int64_t> get_cut() const;
+    /// Gets the cut for a pause file, which has a section for each card that runs layers and none for one that only
+    /// lends experts: so one GPU, with or without lenders, reads the other's files.
+    std::vector<int64_t> get_saved_cut() const;
     /// Applies the shared GPU allowance, per-conversation ceiling and pools' token minimum, pausing GPU state that
     /// exceeds them. The RAM pause allowance also follows `max`. Gets why it could not apply, or an empty string.
     std::string set_token_limits(int64_t min, int64_t max, int64_t context);
@@ -480,7 +487,7 @@ private:
     std::vector<strata::core::PauseSection> get_gpu_sections(const Held& h) const;
     /// Gets where the pages of the conversation paused in the RAM's pool as `serial` are, per card at the layer cut.
     std::vector<strata::core::PauseSection> get_ram_sections(uint64_t serial) const;
-    /// Writes the paused conversation at its saved layer cut, with one section per card.
+    /// Writes the paused conversation at its saved layer cut, with one section per card that runs layers.
     /// Returns false with `err` when fingerprinting or writing fails.
     bool save_pause_file(const Paused& p, const std::string& path,
                          const std::vector<strata::core::PauseSection>& sections, std::string& err);
@@ -763,6 +770,7 @@ private:
     /// Since the last report: the decode steps that routed on the CPU's side (not every expert on the GPU), their
     /// rows, and the experts they routed to, each counted once a step (docs/ENGINE_NOTES.md, rows per step)
     int64_t routed_steps_ = 0, routed_rows_ = 0, routed_experts_ = 0;
+    std::vector<int64_t> routed_held_;   ///< per card, those of the experts that its pool held
     /// Totals since the engine started, which the status line reports (add_totals reads them on its thread).
     /// Counters are individually atomic; a sample can straddle a step's updates.
     struct LiveTotals {

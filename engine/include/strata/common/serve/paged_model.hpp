@@ -145,7 +145,7 @@ struct PagedModelFacts {
     /// Its prompt reads too have the experts that a card lends (PagedCard::lent) computed there, so that the RAM's pool
     /// needs no copies of them.
     bool lends_for_prompts = false;
-    /// The adaptive tier also swaps the experts that the cards lend (measured for Mistral 5 Nano only).
+    /// The adaptive tier also swaps the experts that the cards lend (measured for Mistral 5 Nano and Qwen4-35B-A3B).
     bool adapts_lent_experts = false;
     /// propose runs while_guessing, in which the adaptive tier then does its round (without pipeline stages, and only
     /// when it moves none of the drafter's experts).  Such a model's publish_residency changes

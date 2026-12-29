@@ -661,11 +661,10 @@ bool PagedEngine::set_layers(const std::vector<int64_t>& cut, std::string& err, 
     return true;
 }
 
-void PagedEngine::place_card_experts(bool lend) {
+strata::core::ExpertPlacement PagedEngine::spread_experts(const std::vector<strata::core::ExpertKey>& ranking,
+                                                          bool lend) {
     using namespace strata::core;
-    const int64_t n_layers = facts_.n_layers, n_expert = facts_.n_expert;
     ExpertPlacement placed;
-    const std::vector<ExpertKey>& first = facts_.split_ranking;
     if (lend && !holder_.empty()) {
         const uint64_t page = cards_[0].experts.pool().page_bytes();
         std::vector<CardPool> pools;   // each card's pages less those kept for --tokens-min
@@ -677,12 +676,20 @@ void PagedEngine::place_card_experts(bool lend) {
         std::vector<uint64_t> bytes;
         for (const uint64_t b : facts_.expert_bytes)
             bytes.push_back((b + page - 1) / page * page);
-        placed = place_experts(pools, first, n_layers, n_expert, bytes,
+        placed = place_experts(pools, ranking, facts_.n_layers, facts_.n_expert, bytes,
                                [&](int, int holder) { return is_hop_wanted(cards_[(size_t) holder]); });
     }
     if (!holder_.empty())   // in place: the model's hop holders point into it
-        for (int64_t l = 0; l < n_layers; ++l)
+        for (int64_t l = 0; l < facts_.n_layers; ++l)
             holder_[(size_t) l] = placed.remote.empty() ? -1 : placed.remote[(size_t) l];
+    return placed;
+}
+
+void PagedEngine::place_card_experts(bool lend) {
+    using namespace strata::core;
+    const int64_t n_layers = facts_.n_layers, n_expert = facts_.n_expert;
+    const std::vector<ExpertKey>& first = facts_.split_ranking;
+    const ExpertPlacement placed = spread_experts(first, lend);
     std::string lenders;
     for (PagedCard& card : cards_) {
         int64_t max_experts = facts_.gpu_experts;
@@ -720,10 +727,14 @@ bool PagedEngine::pin_experts(const std::vector<strata::core::ExpertKey>* expert
     if (!pinned_) {
         place_card_experts(true);
     } else {
+        const strata::core::ExpertPlacement placed = spread_experts(*experts, true);
         for (PagedCard& card : cards_) {
             std::vector<ExpertKey> ranking;
-            std::copy_if(experts->begin(), experts->end(), std::back_inserter(ranking),
-                         [&](const ExpertKey& k) { return k.layer >= card.lb && k.layer < card.le; });
+            std::copy_if(experts->begin(), experts->end(), std::back_inserter(ranking), [&](const ExpertKey& k) {
+                const int32_t at = placed.card.empty() ? -1
+                                                       : placed.card[(size_t) (k.layer * facts_.n_expert + k.expert)];
+                return at < 0 ? k.layer >= card.lb && k.layer < card.le : at == (int32_t) card.index;
+            });
             const strata::core::OnDevice on(card.dev);
             card.experts.set_ranking(ranking, (int64_t) ranking.size());
         }
@@ -778,6 +789,14 @@ std::vector<int64_t> PagedEngine::get_cut() const {
     std::vector<int64_t> cut;
     for (size_t k = 1; k < cards_.size(); ++k)
         cut.push_back(cards_[k].lb);
+    return cut;
+}
+
+std::vector<int64_t> PagedEngine::get_saved_cut() const {
+    std::vector<int64_t> cut;
+    for (const PagedCard& card : cards_)
+        if (card.lb > 0 && card.lb < card.le)
+            cut.push_back(card.lb);
     return cut;
 }
 

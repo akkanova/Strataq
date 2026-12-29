@@ -34,6 +34,8 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 an
   DeepSeek-V4.1 engine. See `engine/third_party/project-maya/NOTICE.md`.
 - [libstrix](https://github.com/asf0/libstrix) by asf0 (MIT): the workgroup barrier of the gfx1151 fused prompt experts.
   See `engine/third_party/libstrix/NOTICE.md`.
+- Basalt-Ampere (MIT): the ideas of its peer mode, in which a second GPU computes experts while the first runs every
+  layer (`engine/src/models/qwen38/lent_window.cpp`), and of moving experts while the drafter guesses.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen).
 - Strata's web page, which Strataq's TypeScript app replaced: its Monitor tab started from @code-martin's dashboard
