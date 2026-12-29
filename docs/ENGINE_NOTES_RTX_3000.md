@@ -651,7 +651,8 @@ essay (the prompts and temperatures of Basalt-Ampere's benchmark). Two starts ea
 | 3060 lends experts | 9.5 | 11.0 | 14.1 | 21.8 | 157 | 287 | 134 |
 
 Reading a prompt is faster too, as the 3080 reads it alone, with the experts it lacks from RAM. `npm run ab`, two
-starts each, before the kernels of the same day were merged:
+starts each, before the kernels of the same day were merged (newer numbers:
+[Reading a prompt with Qwen4-35B-A3B](#reading-a-prompt-with-qwen4-35b-a3b-29-december-2026)):
 
 | Prompt | `--layer-split auto --remote-experts off` | 3060 lends experts |
 | --- | ---: | ---: |
@@ -690,6 +691,91 @@ What was tried and dropped:
 **What is left.** The 3080 still waits about 50 us a layer for the 3060, most in the layers whose experts are Q8_0.
 The output layer takes 1.5 ms at 8 rows; Basalt-Ampere also splits that between the cards. Qwen3.8 was not measured
 with a lender, so it still splits its layers. Nobody has compiled or measured this on AMD cards.
+
+## Reading a prompt with Qwen4-35B-A3B (29 December 2026)
+
+The same PC and model (Q6_K, FP16 K/V, the 3080 on PCIe 4.0 x16). The 3080 reads prompts alone; the 3060 holds experts
+for the answers. The aim was Basalt-Ampere's speed (int8 K/V by its memory use). Tokens per second until the first token
+of the answer: English text, each prompt a new conversation, two starts of three prompts per size. "Before" is the
+engine at 3291682f0. Basalt's numbers are one prompt each, from its server's log, and count its own time:
+
+| Prompt (tokens) | Before | Now | 3080 alone, before | 3080 alone, now (one start) | Basalt-Ampere |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,670-2,080 | 648-1,107 | 1,508-2,129 | 670-1,097 | 1,534-2,098 | 1,254 (1,601 tokens) |
+| 6,850-7,110 | 2,075-2,221 | 3,952-4,538 | 2,149-2,198 | 3,945-4,459 | 5,374 (6,375) |
+| 12,950-13,500 | 2,395-2,458 | 4,415-4,520 | 2,396-2,445 | 4,361-4,475 | 6,145 (12,661) |
+
+So short prompts are read faster than Basalt reads them, long ones at about 72 to 84% of its speed. Answers are written
+as fast as before (two starts of two rounds each: 176 and 181 tok/s for the conversation, 488 and 493 for the list, 150
+and 149 for the essay).
+
+An 8,192-token chunk took 2.3 s of the GPU before and takes 1.5 now. What changed:
+
+- **Prompt attention** took 36% of a chunk. Its kernel for FP16 K/V, the default, read the selected cells again for
+  every token. But neighbouring tokens select mostly the same cells. So eight of them now read the union of their cells
+  once (`qsa_prompt_union.cuh`, from Basalt-Ampere and ninfer; FP16 K/V are new here): 840 -> 90 ms a chunk. In
+  `qsa_prompt_attn_parity`, with made-up selections, 2,048 tokens take 12 times less at 2,100 cells of context and 5
+  times less at 13,000. The int8 kernel gained 3.4 and 1.3 times. `--prompt-attn-union 0` turns it off. Qwen3.8 has 12
+  query heads per K/V head, for which there is no such kernel.
+- **The tail's own chunk.** A chat's prompt asks for a restore point about 500 tokens before its end, and the read
+  stopped there. Those 500 tokens then copied most of the missing experts again: 0.6 to 0.75 s. Now the chunk goes on,
+  and each layer copies its running state as it passes the point (`Prefill::points`), on one CUDA card.
+- **Copies of the running state**, 118 MB a point, are made beside the GPU's work (`StateCopier`), as is the copy that a
+  cancelled read goes back to. That was 0.2 to 0.3 s a prompt.
+- **Making room.** A new conversation first pauses the last one, which can move an older one to the SSD. The read waited
+  for that file's checksum and flush, 0.3 to 0.4 s. A thread now does them (`PauseFileWriter`).
+- **N-gram rows** are read from the SSD as soon as the prompt is known, and ahead of the next chunk (`RowReadAhead`).
+  The second chunk of a new text waited 210 ms for its own.
+- **Short chunks copy experts sooner.** From 1,024 tokens on, the experts are copied while the layers run, on a card
+  with a fast link and a model with 256 experts a layer (`few_experts_share_limit`). Up to 3,072 tokens, each layer
+  waited for its routing, so that the CPU could take a share. 1,670 to 2,080 tokens: 1.02 -> 0.88 s.
+  `--prefill-cpu-share-max 3072` brings the share back.
+- **The hyper-connection read** does two steps in one kernel (`hc-upmix`, now an sm_86 default): 26 ms a chunk.
+
+**What it does to the answers.** `npm run parity --prompt-file` on the 3080 alone: English text, 128 forced tokens,
+scored with every expert of the answer on the CPU, so that only the prompt path differs. Mean KL divergence of the next
+token's distribution from the engine before these changes (3c2f41380), top-1 agreement in brackets:
+
+| | About 4,300 tokens | About 7,300 tokens |
+| --- | --- | --- |
+| The old engine, started again | 0 (the same bits) | 0 (the same bits) |
+| The old engine with `--prefill-chunk 3072` | 4.8e-3 (98.4%) | 6.3e-3 (96.9%) |
+| The new engine | 3.8e-3 (99.2%) | 6.7e-3 (96.9%) |
+| The new engine, `--prompt-attn-union 0` | 1.6e-3 (99.2%) | 7.5e-3 (95.3%) |
+
+**`npm run parity` answers FAIL for the new engine at both sizes.** Its limit is twice the old engine's own difference
+between experts on the CPU and on the GPU: 2.8e-3 and 5.9e-3 here. The old engine with another chunk size fails too, and
+that only changes how rounding falls: the changes move the answers about as far. At 1,100 tokens the new engine passes
+with 3.2e-3 (98.4%), limit 6.8e-3. Two starts of the old engine differ by 2.6e-3 there, as the CPU's share of the
+experts depended on timing. No test that knows the right answers was run.
+
+An answer after a restore point inside a chunk was compared with the one after a whole read: the first tokens'
+probabilities agree as well as those of two whole reads.
+
+**What did not help:**
+
+- **Own kernels for the prompt's Q6_K and Q8_0 experts**, in tiles of 128 weight rows by 64 tokens that read the weights
+  in place. For 8,192 tokens, MMQ's products take 9.5 ms a layer and copying the weights together 2.3. The tiles took
+  10.1 to 12.5 ms on int8 tensor cores and 10.7 in FP16. Basalt-Ampere uses MMQ for these formats too.
+- **2 MiB pages** for the copies of the running state (`MADV_HUGEPAGE`) made a copy of 236 MiB take 32 instead of 125 ms
+  alone. In the engine, whose RAM pool is page-locked, Linux sometimes took 0.4 to 7 s to free such pages.
+- **`STRATA_GDN_CONVL2=2`**: 6 ms a chunk. **`STRATA_MMQ_DIRECT=1`** does nothing in a build without `STRATA_MMQ_TAB`,
+  which was not built.
+- **Sums in FP16** in the new attention kernel, as Basalt-Ampere has them, were no faster and had 2 to 10 times the
+  error.
+
+**Faster, but not the default:**
+
+- `STRATA_GDN_TC=1` (tensor cores for the recurrence): 67 ms less a chunk, about 3% of a long read. It rounds the
+  recurrent state's operands to FP16, and long texts were not checked with it.
+- `--prefill-chunk 16384` with `STRATA_PF_GROUP_SCRATCH=1` reads 13,000 tokens in one chunk: 4,650-4,725 tok/s against
+  4,161-4,278 of the same build. It borrows 3.4 instead of 2.6 GiB from the experts, which the answer then waits for;
+  how much that slows the answer was not measured.
+
+**What is left.** Of an 8,192-token chunk, the experts take a third, the recurrent layers a fifth and the
+hyper-connections a fifth. The 3060 still computes no experts for prompts: `PagedModelFacts::lends_for_prompts` is off
+for Qwen4, and short prompts still wait about 170 ms for copies. Only the RTX 3080 was measured, so what Qwen3.8 gains
+or loses is unknown. AMD builds keep the old paths, but nobody has compiled them.
 
 ## Dense products on tensor cores (29 December 2026)
 
