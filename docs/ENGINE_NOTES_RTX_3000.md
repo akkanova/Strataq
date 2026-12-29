@@ -472,6 +472,29 @@ most layers the 3080 sets the pace, most of all with its dense weights. In about
 which reads each missing expert from RAM (0.12 ms). **This PC's RAM runs at 2133 MT/s though its modules are made for
 3200**: their profile (XMP) is off in the BIOS. What it would bring was not measured.
 
+### Guesses from the text and by cost
+
+Since 29 December a step can check up to 16 rows of guesses that a lookup made from the text itself, and the planner
+sizes the drafter's windows by measured step times
+([ENGINE_NOTES_PAGE_POOL.md](ENGINE_NOTES_PAGE_POOL.md#drafting)). Both cards, prompts of Basalt-Ampere's benchmark: a
+chat and an essay at temperature 0.6, and a JSON array of 200 objects, greedy. Ranges in tok/s:
+
+| | Answers of each | Chat | JSON | Essay |
+| --- | ---: | ---: | ---: | ---: |
+| Mistral 5 Nano, before (4dd31c2ac) | 2 | 72-85 | 149 | 79-81 |
+| Mistral 5 Nano, now | 2 | 75-76 | 345-351 | 82-84 |
+| Qwen4-35B-A3B Q6_K, before, `--lookahead 7 --draft-confidence-pct 75` | 4 | 161-169 | 321-335 | 126-142 |
+| Qwen4-35B-A3B Q6_K, now, `--lookahead 7 --draft-confidence-pct 0` | 4 | 151-177 | 418-486 | 129-147 |
+
+- **Only repetitive text got clearly faster.** In the JSON answers, 99% of Qwen4's guesses and 98% of Mistral's were
+  kept, in windows of 14 and 12 rows on average. Chats and essays are level: their speeds differ more from one answer to
+  the next than between the builds. The PC was also in use during the later Qwen4 runs, whose steps took 10% longer.
+- **Sizing by cost is worth about 2% over the best fixed limits**, by replaying recorded guesses at measured step times
+  (Qwen4: 175 against 171 tok/s in chats, 144 against 142 in essays). Both drafters are too sure of themselves: of
+  guesses with a probability of 0.5 to 0.7, a third was kept at temperature 0.6.
+- **Pausing a drafter that does not seem to pay was dropped.** It gained nothing in the replay, and in one of four starts
+  the slow first steps kept Qwen4's drafter off for 500 steps (117 instead of 185 tok/s).
+
 ### Lent experts or split layers
 
 There are two ways to use the second card. With **lent experts**, the 3080 runs every layer, and the 3060 computes the
