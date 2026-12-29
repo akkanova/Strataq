@@ -889,7 +889,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                 if (l == 1 && ple_on && !ple_land(gi, T)) return false;
                 // ---- the PLE block at layer 1 (batched or token by token)
                 if (l == 1 && ple_on &&
-                    !m.run_ple_block(m.ss->ple.w, ssp->ple_hist, m.ss->ple.scratch, T, ple_batch, pt, stats_.ms_ple,
+                    !m.run_ple_block(m.ss->ple.w, ssp->ple_hist, m.ss->ple.scratch, T, ple_batch, {}, pt, stats_.ms_ple,
                                      err)) {
                     return false;
                 }
@@ -912,12 +912,12 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                     if (half == 0 && !core::is_qsa_layer(g, l)) {
                         // ======================= GDN (run_impl's) =======================
                         float* state = ssp->gdn_state + (size_t) (gdn_index - ssp->gdn_ord0) * gdn_floats;
-                        if (!m.run_gdn_layer(v, state, T, 0, pt, err))
+                        if (!m.run_gdn_layer(v, state, T, 0, {}, pt, err))
                             return false;
                         ++gdn_index;
                     } else if (half == 0) {
                         // ======================= QSA (run_impl's) =======================
-                        if (!m.run_qsa_layer(v, ssp->qsa_states[qsa_index], s, l, p0, T, Impl::QsaStageOpts{}, pt, err))
+                        if (!m.run_qsa_layer(v, ssp->qsa_states[qsa_index], s, l, p0, T, Impl::QsaStageOpts{}, {}, pt, err))
                             return false;
                         ++qsa_index;
                     } else {
@@ -1020,6 +1020,14 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                      (long long) n, total, line.c_str());
     }
     return true;
+}
+
+bool Prefill::copies_points() const {
+#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+    return false;   // (its fused GDN kernels were not measured on parts of a chunk)
+#else
+    return stage_count() == 1 && !is_layer_major_on();
+#endif
 }
 
 bool Prefill::is_layer_major_on() const {

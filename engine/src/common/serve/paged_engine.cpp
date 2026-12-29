@@ -616,8 +616,15 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
     bool measure_tail = has_read_prompt_ && tail > from && tail < to;
     for (int64_t q = from, n = 0, took = 0; ok && q < to; q += took) {
         n = std::min(piece - (q - grid) % piece, to - q);
-        if (next_cut < cuts.size() && cuts[next_cut].pos < q + n)
-            n = cuts[next_cut].pos - q;
+        control.points.clear();
+        for (size_t i = next_cut; i < cuts.size() && cuts[i].pos < q + n; ++i) {
+            if (!facts_.keeps_points_inside) {
+                n = cuts[i].pos - q;
+                break;
+            }
+            control.points.push_back(cuts[i]);
+            measure_tail = false;   // (a tail inside a chunk costs no chunk of its own)
+        }
         control.should_yield = settings_.decode_share_percent > 0 && is_decoding()
                                    ? should_yield : [&] { return protocol_.is_waiting("set"); };
         run_start = q;
@@ -650,6 +657,8 @@ bool PagedEngine::read_prompt(Held& h, const std::vector<int64_t>& ids, int64_t 
         if (ok && measure_tail)
             ok = model_.wait_state(err);
         read_ms[q >= tail] += get_ms_since(r0);
+        while (ok && next_cut < cuts.size() && cuts[next_cut].pos < q + took)
+            ++next_cut;   // the model kept it (keeps_points_inside)
         if (ok && next_cut < cuts.size() && cuts[next_cut].pos == q + took)
             ok = keep_next_cut();
         const double turn_ms = get_ms_since(turn);

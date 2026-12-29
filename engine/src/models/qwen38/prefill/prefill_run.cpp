@@ -343,6 +343,19 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             return false;
         }
 
+        // where the restore points of this chunk take their copies of a part of the running state: `part` gets a
+        // copy's bytes for it, at the offset the part has there (conversation_snapshot.hpp)
+        core::ConversationStateSizes state_sizes;
+        if (!points.empty() && !core::conversation_session_sizes(g, ss, state_sizes, err))
+            return false;
+        const size_t indexer_bytes = state_sizes.tail + state_sizes.dead + state_sizes.block_pos;
+        const auto get_copies = [&](std::vector<uint8_t> core::RunningStateCopy::*part, size_t offset) {
+            Impl::PointCopies copies;
+            for (core::RunningStateCopy* point : points)
+                if (point->at > p0 && point->at <= p0 + T)
+                    copies.push_back({point->at - p0, (point->*part).data() + offset});
+            return copies;
+        };
         int64_t qsa_index = 0, gdn_index = 0;
         for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
         int64_t kv_pending = -1;
@@ -646,7 +659,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             }
             // ---- the PLE block at layer 1 (batched or token by token)
             if (l == 1 && ple_on &&
-                !m.run_ple_block(ss.ple.w, ss.ple.hist, ss.ple.scratch, T, ple_batch, pt, stats_.ms_ple, err)) {
+                !m.run_ple_block(ss.ple.w, ss.ple.hist, ss.ple.scratch, T, ple_batch,
+                                 get_copies(&core::RunningStateCopy::unpaged, 0), pt, stats_.ms_ple, err)) {
                 return false;
             }
             for (int half = 0; half < 2; ++half) {
@@ -668,7 +682,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // ======================= GDN =======================
                     float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
                     const int64_t ld_y = pf_pad() && T >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
-                    if (!m.run_gdn_layer(v, state, T, ld_y, pt, err))
+                    const size_t row = (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats * sizeof(float);
+                    if (!m.run_gdn_layer(v, state, T, ld_y, get_copies(&core::RunningStateCopy::gdn, row), pt, err))
                         return false;
                     ++gdn_index;
                 } else if (half == 0) {
@@ -681,7 +696,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     qsa_opts.kv_pending = &kv_pending;
                     qsa_opts.kv_qsa_index = qsa_index;
                     qsa_opts.pf_step = pf_step;
-                    if (!m.run_qsa_layer(v, ss.qsa_states[qsa_index], s, l, p0, T, qsa_opts, pt, err))
+                    const size_t indexer = (ss.ple_hist ? state_sizes.ple : 0) +
+                                           (size_t) (qsa_index - ss.qsa_ord0) * indexer_bytes;
+                    if (!m.run_qsa_layer(v, ss.qsa_states[qsa_index], s, l, p0, T, qsa_opts,
+                                         get_copies(&core::RunningStateCopy::unpaged, indexer), pt, err))
                         return false;
                     ++qsa_index;
                     if (!kv_prefetch_after(l + 1, qsa_index))

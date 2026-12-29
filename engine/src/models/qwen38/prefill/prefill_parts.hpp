@@ -906,13 +906,31 @@ struct Prefill::Impl {
         std::function<void(const char*, int64_t)> pf_step;
     };
 
+    /// A place in a chunk where a restore point takes a copy of a part of the running state: after the chunk's first
+    /// `rows` rows, into `copy` (host memory).
+    struct PointCopy {
+        int64_t rows = 0;
+        uint8_t* copy = nullptr;
+    };
+    /// One part's copies in a chunk, in the order of their rows (none, mostly).
+    using PointCopies = std::vector<PointCopy>;
+    /// A piece of device memory: where, and its bytes.
+    using StateRegion = std::pair<const void*, size_t>;
+    /// Runs `advance(first, count)`, which moves the running state in `state` past that many of the chunk's rows, over
+    /// all `T` rows, in spans that end at `copies`, and there copies `state`'s regions, one after the other.
+    bool advance_with_copies(int64_t T, const PointCopies& copies, std::initializer_list<StateRegion> state,
+                             const std::function<bool(int64_t first, int64_t count)>& advance, std::string& err);
+
     bool run_ple_block(const strata::kernels::PleWeights& pw, float* ple_hist, void* ple_scratch, int64_t T,
-                       bool ple_batch, PfTimer& pt, double& ms_ple, std::string& err);
+                       bool ple_batch, const PointCopies& copies, PfTimer& pt, double& ms_ple, std::string& err);
     bool run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,
                      const HcReadOpts& opts, PfTimer& pt, std::string& err);
-    bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y, PfTimer& pt, std::string& err);
+    bool run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y,
+                       const PointCopies& copies, PfTimer& pt, std::string& err);
+    /// `tails`: where the indexer's tail, dead key and block position go, one after the other.
     bool run_qsa_layer(const core::LayerView& v, const core::QsaState& st, const strata::kernels::QsaShapes& s,
-                       int64_t layer, int64_t p0, int64_t T, const QsaStageOpts& opts, PfTimer& pt, std::string& err);
+                       int64_t layer, int64_t p0, int64_t T, const QsaStageOpts& opts, const PointCopies& tails,
+                       PfTimer& pt, std::string& err);
     bool run_shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                            const core::WeightRef* wsu, const core::WeightRef* wsd, int64_t T, std::string& err);
 };

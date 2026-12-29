@@ -20,6 +20,7 @@
 #include "strata/common/state/conversation_file.hpp"
 #include "strata/common/state/pool_copy.hpp"
 #include "strata/common/state/prompt_checkpoint.hpp"
+#include "strata/common/state/restore_points.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -127,6 +128,9 @@ struct PagedModelFacts {
     int restore_points = 0;
     /// Whether a prompt read given up inside a chunk (PromptControl::should_stop) can go back to where it started.
     bool keeps_read_start = false;
+    /// A prompt read keeps the restore points inside it as it goes past them (PromptControl::points), so that none
+    /// needs a chunk that ends there.
+    bool keeps_points_inside = false;
     /// where every prompt read also keeps the model's own checkpoints (keep_restore_point, whatever restore_points
     /// is); the default keeps none
     strata::core::CheckpointPlacement checkpoints;
@@ -362,6 +366,9 @@ public:
     }
     /// Lets the engine steer a prompt read while the model runs it; the model asks where it can.
     struct PromptControl {
+        /// The restore points inside the read, in order, which the model keeps itself, as keep_restore_point does (only
+        /// with PagedModelFacts::keeps_points_inside). A read that fails or is given up may have kept none.
+        std::vector<strata::core::MarkAt> points;
         /// Called after each chunk (or run of chunks) read, `n` tokens from `pos0`; false (and `err`) stops the read.
         std::function<bool(int64_t pos0, int64_t n, std::string& err)> on_chunk;
         /// Asked at the chunk ends after a run's first: true ends the run there, keeping the chunks read.  Null:

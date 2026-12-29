@@ -343,11 +343,7 @@ private:
     Part& get_card_part(const PagedParts& parts, size_t k) const { return get_part(*parts[lent_.size() + k]); }
     Part& get_lead(const PagedParts& parts) const { return get_card_part(parts, 0); }
     /// One card's part of the state a restore point keeps, taken while the other cards may be at other positions.
-    struct PartState {
-        int64_t at = -1;                ///< the tokens the card had read when it was taken
-        std::vector<uint8_t> unpaged;   ///< what conversation_unpaged_save copies
-        std::vector<uint8_t> gdn;       ///< the card's GDN rows
-    };
+    using PartState = strata::core::RunningStateCopy;
     /// Saved states of the cards' parts; null where a part's live state is to be read.
     using PartStates = std::vector<const PartState*>;
     /// Copies card part `p`'s share of the state to `out`. Synchronizes its device.
@@ -721,6 +717,7 @@ PagedQwen::PagedQwen(Model& m, Conversation& conv, PagedCards& cards, ModelCards
     if (o.prompt_cache > 0)
         facts.checkpoints = {o.turn_token, o.tail_role_token, o.prompt_cache_root, o.prompt_cache_every};
     facts.keeps_read_start = cards_.size() == 1 && o.prompt_cache > 0;
+    facts.keeps_points_inside = conv.sp.copies_points() && o.prompt_cache > 0;
     facts.drafter_label = "MTP";
     facts.plans_drafts = true;
     if (!o.native_shards.empty())
@@ -1259,13 +1256,10 @@ void PagedQwen::start_request(int session, const strata::serve::RequestStart& r)
 // size first, then the PLE history of the card that owns layer 1, its size first.
 // Image rotary coordinates, when present, follow the history.
 bool PagedQwen::save_part_state(const Part& p, int64_t at, PartState& out, std::string& err) const {
-    strata::core::ConversationStateSizes sizes;
-    if (!strata::core::conversation_state_sizes(m_.g, sizes, err))
-        return false;
     const strata::core::OnDevice on(p.dev);
     out.at = at;
-    out.gdn.resize((size_t) p.ss.gdn_alloc * (sizes.gdn / (size_t) m_.g.n_gdn_layers()));
-    if (!strata::core::conversation_unpaged_save(p.ss, m_.g, out.unpaged, err))
+    if (!strata::core::resize_running_copy(p.ss, m_.g, out, err) ||
+        !strata::core::conversation_unpaged_save(p.ss, m_.g, out.unpaged, err))
         return false;
     if (!strata::core::gpu_copy(out.gdn.data(), p.ss.gdn_state, out.gdn.size())) {
         err = "the card's recurrent state could not be copied";
@@ -1533,8 +1527,11 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
                     turn = i;
                     break;
                 }
+        size_t next_point = 0;
         for (int64_t pos = from; pos < from + n;) {
-            const int64_t end = pos < turn ? turn : from + n;
+            int64_t end = pos < turn ? turn : from + n;
+            if (next_point < control.points.size())
+                end = std::min(end, control.points[next_point].pos);
             const int count = (int) std::min<int64_t>(prompt_rows_, end - pos);
             std::vector<strata::spec::StepRow> rows;
             std::vector<int32_t> picks((size_t) count);
@@ -1553,6 +1550,9 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
             if (!on_chunk(pos, count, err))
                 return false;
             pos += count;
+            if (next_point < control.points.size() && control.points[next_point].pos == pos &&
+                !keep_restore_point(parts, ids, pos, control.points[next_point++].shared, err))
+                return false;
         }
         return true;
     }
@@ -1598,7 +1598,15 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
     if (facts.keeps_read_start && from > 0 && image_row_ptrs_.empty() && get_lead(parts).checkpoint_enabled &&
         !save_part_state(get_lead(parts), from, start.emplace(), err))
         return false;
-    const bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
+    std::vector<PartState> points(control.points.size());   // (facts.keeps_points_inside: one card has all layers)
+    for (size_t i = 0; i < points.size(); ++i) {
+        points[i].at = control.points[i].pos;
+        if (!strata::core::resize_running_copy(get_lead(parts).ss, m_.g, points[i], err))
+            return false;
+        conv_.sp.points.push_back(&points[i]);
+    }
+    bool ok = conv_.read_prompt(ids.data() + from, n, from, err);
+    conv_.sp.points.clear();
     last.on_progress = nullptr;
     conv_.sp.should_stop = nullptr;
     last.on_chunk = nullptr;
@@ -1613,6 +1621,10 @@ bool PagedQwen::read_prompt_core(const PagedParts& parts, const std::vector<int6
                      (long long) from, why.c_str());
     if (!ok && keep_on_stop && refused && read_by_all > from)
         keep_read_by_all(parts, ids, read_by_all, ahead);
+    for (size_t i = 0; ok && i < points.size(); ++i) {
+        const PartStates state{&points[i]};
+        ok = keep_restore_point_from(parts, ids, points[i].at, control.points[i].shared, &state, err);
+    }
     return ok;
 }
 

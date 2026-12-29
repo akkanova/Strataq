@@ -14,6 +14,7 @@
 
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_source.hpp"
+#include "strata/models/qwen38/conversation_snapshot.hpp"
 #include "strata/models/qwen38/layer.hpp"
 #include "strata/models/qwen38/session.hpp"
 #include "strata/core/weights.hpp"
@@ -23,6 +24,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace strata::core { class PeerExperts; }
 namespace strata::kernels::cpu { class ExpertPool; }
@@ -172,6 +174,13 @@ public:
     std::function<bool(int64_t done, std::string& err)> on_stage_chunk;
     /// Gets the estimated prompt position as this stage goes through a chunk: from the layers its GPU has finished.
     std::function<void(int64_t)> on_progress;
+
+    /// Restore points inside the next run, in order: each gets the running state after its `at` tokens as the walk
+    /// goes past them (conversation_snapshot.hpp's resize_running_copy sized it).  So a point costs no chunk of its own,
+    /// which would copy most of its experts again.  Only where `copies_points()`.
+    std::vector<core::RunningStateCopy*> points;
+    /// Tells whether `run` fills in `points`: the chunk-major walk of one CUDA card does.
+    bool copies_points() const;
 
     /// Checked before every chunk and, without a layer split, in every layer: true stops the prompt early (`run`
     /// returns false with err "cancelled").

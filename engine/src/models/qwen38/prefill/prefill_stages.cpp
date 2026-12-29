@@ -4,8 +4,30 @@
 
 namespace strata::prefill {
 
+bool Prefill::Impl::advance_with_copies(int64_t T, const PointCopies& copies, std::initializer_list<StateRegion> state,
+                                        const std::function<bool(int64_t first, int64_t count)>& advance,
+                                        std::string& err) {
+    int64_t at = 0;
+    for (const PointCopy& point : copies) {
+        if (point.rows > at && !advance(at, point.rows - at))
+            return false;
+        at = std::max(at, point.rows);
+        uint8_t* to = point.copy;
+        for (const auto& [from, bytes] : state) {
+            if (up_ring.d2h_sync(to, from, bytes, cs) != cudaSuccess) {
+                err = "prefill: a restore point's copy of the running state failed";
+                return false;
+            }
+            core::count_gpu_traffic(device, 0, bytes);
+            to += bytes;
+        }
+    }
+    return at >= T || advance(at, T - at);
+}
+
 bool Prefill::Impl::run_ple_block(const strata::kernels::PleWeights& pw, float* ple_hist, void* ple_scratch,
-                                  int64_t T, bool ple_batch, PfTimer& pt, double& ms_ple, std::string& err) {
+                                  int64_t T, bool ple_batch, const PointCopies& copies, PfTimer& pt, double& ms_ple,
+                                  std::string& err) {
     Prefill::Impl& m = *this;
     const core::ModelGeometry& g = *m.g;
     const ModelSizes& z = m.sizes;
@@ -14,66 +36,70 @@ bool Prefill::Impl::run_ple_block(const strata::kernels::PleWeights& pw, float* 
     const cudaStream_t cs = m.cs;
     pt.mark(kPfPle, cs);
     const auto tp = Clock::now();
-    if (ple_batch) {
-        // The whole chunk at once, in sub-batches carved from the idle scratch region: the key and value
-        // projections as GEMMs, the rest with the per-token kernels' arithmetic (native_ple_postops_batch).
-        const int64_t HD = g.hc_dim();
-        const uint64_t per_token =
-            (uint64_t) (3 * HD + N + 4) * 4 + (uint64_t) N * (bf16x2(m.f16_io) ? 4 : 2) + 4096;
-        const int64_t SB = std::min<int64_t>(T, (int64_t) (m.region_bytes / per_token));
-        for (int64_t s0 = 0; s0 < T; s0 += SB) {
-            const int64_t nb = std::min(SB, T - s0);
-            uint8_t* q = m.region;
-            auto carve_f = [&](size_t nn) {
-                float* p = (float*) q;
-                q += (nn * 4 + 255) & ~(size_t) 255;
-                return p;
-            };
-            float* key = carve_f((size_t) nb * HD);
-            float* qn = carve_f((size_t) nb * HD);
-            float* gated = carve_f((size_t) nb * HD);
-            float* val = carve_f((size_t) nb * N);
-            float* gate = carve_f((size_t) nb * 4);
-            uint16_t* e16 = (uint16_t*) carve_f((size_t) nb * N / 2);
-            uint16_t* e16_lo = bf16x2(m.f16_io) ? (uint16_t*) carve_f((size_t) nb * N / 2) : nullptr;
-            const float* emb = m.ple_emb + s0 * N;
-            if (pw.key_bf16 != nullptr) {
-                to_bf16(emb, e16, nb * N, cs, e16_lo);
-                m.gemm.bf16(e16, pw.key_bf16, key, nb, HD, N);
+    const size_t hist_bytes = (size_t) strata::kernels::NG_HIST * g.hc_dim() * sizeof(float);
+    const bool ok = advance_with_copies(T, copies, {{ple_hist, hist_bytes}}, [&](int64_t first, int64_t count) {
+        if (ple_batch) {
+            // The whole chunk at once, in sub-batches carved from the idle scratch region: the key and value
+            // projections as GEMMs, the rest with the per-token kernels' arithmetic (native_ple_postops_batch).
+            const int64_t HD = g.hc_dim();
+            const uint64_t per_token =
+                (uint64_t) (3 * HD + N + 4) * 4 + (uint64_t) N * (bf16x2(m.f16_io) ? 4 : 2) + 4096;
+            const int64_t SB = std::min<int64_t>(count, (int64_t) (m.region_bytes / per_token));
+            for (int64_t s0 = first; s0 < first + count; s0 += SB) {
+                const int64_t nb = std::min(SB, first + count - s0);
+                uint8_t* q = m.region;
+                auto carve_f = [&](size_t nn) {
+                    float* p = (float*) q;
+                    q += (nn * 4 + 255) & ~(size_t) 255;
+                    return p;
+                };
+                float* key = carve_f((size_t) nb * HD);
+                float* qn = carve_f((size_t) nb * HD);
+                float* gated = carve_f((size_t) nb * HD);
+                float* val = carve_f((size_t) nb * N);
+                float* gate = carve_f((size_t) nb * 4);
+                uint16_t* e16 = (uint16_t*) carve_f((size_t) nb * N / 2);
+                uint16_t* e16_lo = bf16x2(m.f16_io) ? (uint16_t*) carve_f((size_t) nb * N / 2) : nullptr;
+                const float* emb = m.ple_emb + s0 * N;
+                if (pw.key_bf16 != nullptr) {
+                    to_bf16(emb, e16, nb * N, cs, e16_lo);
+                    m.gemm.bf16(e16, pw.key_bf16, key, nb, HD, N);
+                    if (e16_lo)
+                        m.gemm.bf16(e16_lo, pw.key_bf16, key, nb, HD, N, 0, 1.0f);
+                } else {
+                    to_f16(emb, e16, nb * N, cs);
+                    m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb, HD, N);
+                    to_bf16(emb, e16, nb * N, cs, e16_lo);
+                }
+                m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
                 if (e16_lo)
-                    m.gemm.bf16(e16_lo, pw.key_bf16, key, nb, HD, N, 0, 1.0f);
-            } else {
-                to_f16(emb, e16, nb * N, cs);
-                m.gemm.native(e16, pw.key_native_type, pw.key_native_data, key, nb, HD, N);
-                to_bf16(emb, e16, nb * N, cs, e16_lo);
+                    m.gemm.bf16(e16_lo, pw.value_bf16, val, nb, N, N, 0, 1.0f);
+                try {
+                    strata::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ple_hist, pw, qn, gated, gate,
+                                                              (int) nb, cs);
+                } catch (const std::exception& e) {
+                    err = std::string("prefill PLE: ") + e.what();
+                    return false;
+                }
             }
-            m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
-            if (e16_lo)
-                m.gemm.bf16(e16_lo, pw.value_bf16, val, nb, N, N, 0, 1.0f);
-            try {
-                strata::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ple_hist, pw, qn, gated, gate,
-                                                          (int) nb, cs);
-            } catch (const std::exception& e) {
-                err = std::string("prefill PLE: ") + e.what();
-                return false;
+        } else {
+            for (int64_t t = first; t < first + count; ++t) {
+                strata::kernels::PleOut po;
+                po.normalized = m.ple_norm;
+                po.result = m.R + t * D;
+                try {
+                    strata::kernels::ple_block(m.ple_emb + t * N, m.R + t * D, ple_hist, pw, po, ple_scratch, cs);
+                } catch (const std::exception& e) {
+                    err = std::string("prefill PLE: ") + e.what();
+                    return false;
+                }
+                strata::kernels::ple_history_advance(ple_hist, m.ple_norm, cs);
             }
         }
-    } else {
-        for (int64_t t = 0; t < T; ++t) {
-            strata::kernels::PleOut po;
-            po.normalized = m.ple_norm;
-            po.result = m.R + t * D;
-            try {
-                strata::kernels::ple_block(m.ple_emb + t * N, m.R + t * D, ple_hist, pw, po, ple_scratch, cs);
-            } catch (const std::exception& e) {
-                err = std::string("prefill PLE: ") + e.what();
-                return false;
-            }
-            strata::kernels::ple_history_advance(ple_hist, m.ple_norm, cs);
-        }
-    }
+        return true;
+    }, err);
     ms_ple += ms_since(tp);
-    return true;
+    return ok;
 }
 
 bool Prefill::Impl::run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,
@@ -162,8 +188,8 @@ bool Prefill::Impl::run_hc_read(const core::LayerView& v, int64_t layer, int hal
     return true;
 }
 
-bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y, PfTimer& pt,
-                                  std::string& err) {
+bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_t T, int64_t ld_y,
+                                  const PointCopies& copies, PfTimer& pt, std::string& err) {
     Prefill::Impl& m = *this;
     const core::ModelGeometry& g = *m.g;
     const int64_t HV = m.sizes.HV;
@@ -180,7 +206,8 @@ bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_
     if (!wqkv || !wg || !wo || !wa || !wb || !wc || !wnm || !wdt || !wsa)
         return false;
     pt.mark(kPfGdn, cs);
-    float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+    const uint64_t conv_at = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+    float* conv = state + conv_at;
     if (!native_proj(m.gemm, wqkv, m.mixed_h, m.qkv, T, v.name("attn_qkv.weight"), err))
         return false;
     if (!native_proj(m.gemm, wg, m.mixed_h, m.z, T, v.name("attn_gate.weight"), err))
@@ -191,18 +218,29 @@ bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_
         return false;
     pt.mark(kPfGdnConv, cs);
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, cs);
-    bool fused_gdn = false;
+    const int64_t C = g.ssm_conv_channels, ZV = m.sizes.ZV, ld_out = ld_y > 0 ? ld_y : ZV;
+    const size_t state_bytes = (size_t) (conv_at + (uint64_t) C * (g.ssm_d_conv - 1)) * sizeof(float);
+    const bool advanced = advance_with_copies(T, copies, {{state, state_bytes}}, [&](int64_t t0, int64_t n) {
+        const float *qkv = m.qkv + t0 * C, *gate = m.gate + t0 * HV, *beta = m.beta + t0 * HV, *out_z = m.z + t0 * ZV;
+        float *h = m.hbuf + t0 * C, *y = m.y + t0 * ZV;
+        uint16_t* y_h = m.y_h + t0 * ld_out;
+        pt.mark(kPfGdnConv, cs);
+        bool fused_gdn = false;
 #if defined(STRATA_USE_HIP)
-    fused_gdn = gdn_conv_recurrence_fused(conv, m.qkv, (const float*) wc->data, m.hbuf, state, m.gate, m.beta, m.z,
-                                          (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), m.y, m.y_h, T, cs,
-                                          ld_y);
+        fused_gdn = gdn_conv_recurrence_fused(conv, qkv, (const float*) wc->data, h, state, gate, beta, out_z,
+                                              (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), y, y_h, n, cs,
+                                              ld_y);
 #endif
-    if (!fused_gdn)
-        gdn_conv(conv, m.qkv, (const float*) wc->data, m.hbuf, T, EPS, cs);
-    pt.mark(kPfGdnRec, cs);
-    if (!fused_gdn)
-        gdn_recurrence(state, m.hbuf, m.gate, m.beta, m.z, (const float*) wnm->data, EPS, g.gdn_out_gate(), m.y, m.y_h,
-                       T, cs, ld_y);
+        if (!fused_gdn)
+            gdn_conv(conv, qkv, (const float*) wc->data, h, n, EPS, cs);
+        pt.mark(kPfGdnRec, cs);
+        if (!fused_gdn)
+            gdn_recurrence(state, h, gate, beta, out_z, (const float*) wnm->data, EPS, g.gdn_out_gate(), y, y_h, n, cs,
+                           ld_y);
+        return true;
+    }, err);
+    if (!advanced)
+        return false;
     pt.mark(kPfGdnOut, cs);
     if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err, 0, ld_y))
         return false;
@@ -211,7 +249,8 @@ bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_
 
 bool Prefill::Impl::run_qsa_layer(const core::LayerView& v, const core::QsaState& st,
                                   const strata::kernels::QsaShapes& s, int64_t layer, int64_t p0, int64_t T,
-                                  const QsaStageOpts& opts, PfTimer& pt, std::string& err) {
+                                  const QsaStageOpts& opts, const PointCopies& tails, PfTimer& pt,
+                                  std::string& err) {
     Prefill::Impl& m = *this;
     const ModelSizes& z = m.sizes;
     const int64_t ZV = z.ZV;
@@ -336,24 +375,32 @@ bool Prefill::Impl::run_qsa_layer(const core::LayerView& v, const core::QsaState
     }
     const strata::kernels::QsaIndexerBuffers ib = core::qsa_indexer_buffers(st);
     pt.mark(kPfQsaIdx, cs);
-    if (ix) {
-        try {
-            static const bool per_token = strata::settings().is_on("indexer-per-token", false);
+    try {
+        static const bool per_token = strata::settings().is_on("indexer-per-token", false);
+        const auto append = [&](int64_t t0, int64_t n) {
+            if (!ix)
+                return true;
             if (!per_token) {
-                strata::kernels::native_qsa_indexer_append_batch(m.idx_raw, T, p0, 0, (const float*) wikn->data, EPS,
-                                                                 ib, s, st.max_cells, strata::kernels::rope_scaling(),
-                                                                 cs);
+                strata::kernels::native_qsa_indexer_append_batch(m.idx_raw + t0 * kIdxK, n, p0 + t0, 0,
+                                                                 (const float*) wikn->data, EPS, ib, s,
+                                                                 st.max_cells, strata::kernels::rope_scaling(), cs);
             }
-            for (int64_t t = 0; per_token && t < T; ++t) {
+            for (int64_t t = t0; per_token && t < t0 + n; ++t) {
                 const int32_t* step_t = m.steps_dev + t * strata::kernels::kStepCount;
                 strata::kernels::native_qsa_indexer_append(m.idx_raw + t * kIdxK, step_t + strata::kernels::kStepPos, 0,
                                                            (const float*) wikn->data, EPS, ib, s, st.max_cells,
                                                            strata::kernels::rope_scaling(), cs);
             }
-        } catch (const std::exception& e) {
-            err = std::string("prefill indexer: ") + e.what();
+            return true;
+        };
+        const size_t key_bytes = (size_t) kIdxK * sizeof(float);
+        if (!advance_with_copies(T, tails, {{st.idx_tail, (size_t) (s.idx_block - 1) * key_bytes},
+                                            {st.idx_dead, key_bytes}, {st.idx_block_pos, sizeof(int32_t)}},
+                                 append, err))
             return false;
-        }
+    } catch (const std::exception& e) {
+        err = std::string("prefill indexer: ") + e.what();
+        return false;
     }
     pt.mark(kPfQsaSel, cs);
     bool sel_ok = true;
