@@ -41,18 +41,20 @@ public:
     bool lends(size_t layer) const { return layer < lends_.size() && lends_[layer]; }
 
     /// Queues the way of a request to the lender on `stream` of the layer's GPU: `n` tokens' inputs ([n][latent_dim]),
-    /// experts and weights ([n][n_expert_used]).
-    void send(const ExpertRequest& request, int n, void* stream);
-    /// Queues the request's lent experts of `layer` on the lender.  `host_ids`: the tokens' experts on the host, for
-    /// more than `step_tokens` tokens.
+    /// experts and weights ([n][n_expert_used]).  They are the request's from token `first` on, which has the tokens of
+    /// the calls before it too.
+    void send(const ExpertRequest& request, int first, int n, void* stream);
+    /// Queues the lent experts of `layer` for the request's `n` tokens on the lender.  `host_ids`: a prompt's experts
+    /// on the host; null for a step.
     void compute(size_t layer, int n, const int32_t* host_ids);
-    /// Queues the wait for the answer on `stream`, and adds each token's weighted sum to its row of `out`.
-    void add_answer(float* out, int n, void* stream);
+    /// Queues the wait for the answer on `stream`, and adds the weighted sums of the `n` tokens from `first` on to the
+    /// rows of `out`.
+    void add_answer(float* out, int first, int n, void* stream);
 
 private:
     template <class T> bool add_buffer(T*& p, size_t count);
 
-    int device_ = -1, k_ = 0, dim_ = 0, n_expert_ = 0, step_tokens_ = 0;
+    int device_ = -1, k_ = 0, dim_ = 0, n_expert_ = 0;
     std::vector<kernels::NativeExpertLayout> layouts_;
     std::vector<const uint8_t*> at_;
     void* host_at_ = nullptr;              ///< page-locked: what set_addresses copies to addresses_
@@ -68,7 +70,8 @@ private:
     unsigned long long* addresses_ = nullptr;
     kernels::ExpertGroups groups_;
     uint8_t *x_q8_ = nullptr, *scratch_ = nullptr;
-    float* out_ = nullptr;
+    float* out_ = nullptr;           ///< a step's outputs, a row an entry
+    float* prompt_sums_ = nullptr;   ///< a prompt's answer, on its way to sums_
     prefill::StagedReluExperts staged_;
 };
 

@@ -20,6 +20,7 @@
 #include "strata/common/state/conversation_file.hpp"
 #include "strata/common/state/pool_copy.hpp"
 #include "strata/common/state/prompt_checkpoint.hpp"
+#include "strata/common/state/restore_points.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -162,6 +163,9 @@ struct PagedModelFacts {
     /// That round may run on a thread of its own beside propose, which then only starts it: propose and the round share
     /// no data on the host, and the round leaves the drafter's experts where they are.
     bool adapts_beside_guessing = false;
+    /// The most restore points inside a read that read_prompt keeps on its way (PromptControl::points); the engine ends
+    /// its reads at the others.
+    int points_while_reading = 0;
     /// The adaptive tier lets an expert take the place of one of another layer (choose_swaps_across_layers): one
     /// card runs all layers, and all experts have the same size.
     bool swaps_across_layers = false;
@@ -372,6 +376,9 @@ public:
         /// Gets the position the read has reached, estimated within a chunk from the layers the GPU has finished.
         /// Called on one thread at a time, at least twice a second where the model can.
         std::function<void(int64_t)> on_progress;
+        /// The restore points after `from` and before `from + n` that the model keeps as it goes past them, as
+        /// keep_restore_point would, in rising order: at most PagedModelFacts::points_while_reading.
+        std::vector<strata::core::MarkAt> points;
     };
     /// Reads `ids[from, from + n)` into the conversation of `parts`, asking `control` on the way; the drafter reads it
     /// too when `drafting`.  `took` gets the tokens read: fewer than `n` after a yield, when the engine runs other

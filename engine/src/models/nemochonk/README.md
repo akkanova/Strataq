@@ -6,6 +6,10 @@ Headers: `engine/include/strata/models/nemochonk/`.
 - `model.hpp` runs the model, or on a card of a layer split some of its layers, with the weights that `weights.hpp`
   loads and the steps in `kernels/`. The cards of a split run one after another, and each gives the next one the tokens'
   vectors through RAM (36 KB a token).
+- `src/models/nemochonk/prompt.cpp` is `Model`'s part that reads a prompt. Up to 20,480 tokens go through a layer, 2,048
+  at a time, before the next layer's turn, so that the layer's experts are copied from RAM once for all of them. What it
+  keeps of each token between two layers (54 KB) is in memory that the paged engine borrows from the GPU's pool while a
+  prompt is read. It copies the recurrent state at the prompt's restore points as it goes past them.
 - `conversation_state.hpp` says where a conversation's state is on each card, and how the cards' parts make up the
   whole, so that a conversation saved at one layer cut comes back at another.
 - `src/models/nemochonk/drafter.cpp` is `Model`'s part that guesses tokens with the model's drafter, a second GGUF
