@@ -1,6 +1,8 @@
 // include/strata/base/platform/job_thread.hpp - a thread that does one job at a time beside its owner's own work.
 #pragma once
 
+#include "strata/base/platform/aux_cpus.hpp"
+
 #include <atomic>
 #include <functional>
 #include <thread>
@@ -35,6 +37,7 @@ public:
 
 private:
     void run_jobs() {
+        (void) aux_cpus::place_off_host();   // (it inherits the one CPU that its owner may be pinned to)
         for (bool goes_on = true; goes_on;) {
             busy_.wait(false, std::memory_order_acquire);
             goes_on = job_ != nullptr;

@@ -11,6 +11,7 @@ namespace strata::models {
 
 namespace {
 constexpr int kBlockTokens = 64;   ///< the tokens of a request that one block of lane_publish_kernel writes
+constexpr int kMarks = 1024;       ///< the tokens whose sums lane_wait_add_kernel adds at a time
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
@@ -80,24 +81,38 @@ __device__ void wait_answer(const LaneSlot& s, uint32_t seq) {
     __syncthreads();
 }
 
+/// Adds the sums `sum` of the tokens that `has` marks to their rows of `out`, 4 floats a thread at a time.  `marks`:
+/// room for kMarks tokens in shared memory: each mark crosses PCIe once (read again for every 4 floats, those of 8 tokens
+/// took an RTX 3080 70 us, longer than all the rest).
+__device__ void add_sums(const int32_t* has, const float* sum, float* out, size_t ldo, int T, int dim, int* marks) {
+    const int per = dim / 4;
+    for (int first = 0; first < T; first += kMarks) {
+        const int n = min(T - first, kMarks);
+        __syncthreads();
+        for (int t = threadIdx.x; t < n; t += blockDim.x) marks[t] = ((volatile const int32_t*) has)[first + t];
+        __syncthreads();
+        for (int i = threadIdx.x; i < n * per; i += blockDim.x) {
+            if (marks[i / per] == 0) continue;
+            const int t = first + i / per, c = (i % per) * 4;
+            float4* o = (float4*) (out + (size_t) t * ldo + c);
+            const float4 y = *(const float4*) (sum + (size_t) t * dim + c);
+            float4 a = *o;
+            a.x += y.x;
+            a.y += y.y;
+            a.z += y.z;
+            a.w += y.w;
+            *o = a;
+        }
+    }
+}
+
 __global__ void lane_wait_kernel(LaneSlot s, uint32_t seq) { wait_answer(s, seq); }
 
 // one block (one poller: more slow the copies the engine makes meanwhile), 4 floats a thread at a time
 __global__ void lane_wait_add_kernel(LaneSlot s, uint32_t seq, float* out, size_t ldo, int T, int dim) {
+    __shared__ int marks[kMarks];
     wait_answer(s, seq);
-    const int per = dim / 4;
-    for (int i = threadIdx.x; i < T * per; i += blockDim.x) {
-        const int t = i / per, c = (i % per) * 4;
-        if (((volatile int32_t*) s.has)[t] == 0) continue;
-        float4* o = (float4*) (out + (size_t) t * ldo + c);
-        const float4 y = *(const float4*) (s.sum + (size_t) t * dim + c);
-        float4 a = *o;
-        a.x += y.x;
-        a.y += y.y;
-        a.z += y.z;
-        a.w += y.w;
-        *o = a;
-    }
+    add_sums(s.has, s.sum, out, ldo, T, dim, marks);
 }
 }  // namespace
 
