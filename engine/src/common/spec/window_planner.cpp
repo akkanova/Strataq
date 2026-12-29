@@ -51,14 +51,8 @@ Window WindowPlanner::begin(int64_t pos, bool first, int room) {
     Window w;
     w.first = first;
     room = std::min(room, DraftPolicy::kMaxT - 1);
-    if (first)
+    if (!looks_up() || first || room <= 0)
         return w;
-    const auto leave_to_drafter = [&] {
-        w.asks_drafter = !cost_aware || policy.choose_drafting();
-        return w;
-    };
-    if (!looks_up() || room <= 0)
-        return leave_to_drafter();
     static const NumberTokens no_numbers;
     int n = propose_series(sfx.history(), o_.numbers ? *o_.numbers : no_numbers, room, guesses_.data());
     int k = policy.choose_lookup(n, GuessSource::Series);
@@ -68,12 +62,11 @@ Window WindowPlanner::begin(int64_t pos, bool first, int room) {
         n = sfx.propose(room, guesses_.data());
         k = policy.choose_lookup(n, GuessSource::Repeat, sfx.last_match());
         if (k == 0)
-            return leave_to_drafter();
+            return w;
         w.source = GuessSource::Repeat;
         w.match = sfx.last_match();
     }
     w.T = k + 1;
-    w.asks_drafter = false;
     return w;
 }
 

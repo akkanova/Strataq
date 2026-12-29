@@ -35,9 +35,8 @@ double draft_often(DraftPolicy& policy, const Cost& cost, int steps, int most,
     for (int i = 0; i < steps; ++i) {
         DraftPolicy::Chain chain;
         WindowOutcome o;
-        const bool asks = policy.choose_drafting();
         bool all_kept = true;
-        for (bool go_on = true; asks && go_on && o.drafted < most;) {
+        for (bool go_on = true; go_on && o.drafted < most;) {
             const float p = uniform(random) < 0.33 ? 0.45f : 0.97f;
             const bool right = uniform(random) < p;
             ++o.drafted;
@@ -82,6 +81,10 @@ void test_costs() {
     const double before = costs.get_ms(3);
     costs.observe(3, 5000);
     check(costs.get_ms(3) < 1.3 * before, "one slow step changes little");
+    CostLine frozen(0.15);   // the first step after a start may take 40 times as long
+    for (const double ms : {380.0, 40.0, 10.0, 10.0, 10.0})
+        frozen.observe(1, ms);
+    check(frozen.get_ms(1) < 11 && frozen.get_ms(2) < 13, "nor do the steps of a cold start stay in the costs");
     CostLine cold(0.15);   // the first steps are slow while the experts are loaded
     for (const double ms : {30.0, 35.0, 70.0, 90.0})
         cold.observe(ms > 50 ? 3 : 1, ms);
@@ -102,7 +105,9 @@ void test_guesses() {
         draft_often(policy, cost, 200, 7, keep);
         const double got = draft_often(policy, cost, 4000, 7, keep), best = find_best_fixed(cost);
         std::printf("  %.1f ms a row: %.4f tokens per ms, the best fixed limits %.4f\n", cost(2) - cost(1), got, best);
-        check(got > 0.97 * best, "guesses are checked at least about as well as by the best fixed limits");
+        // (where no guess pays, the drafter still makes the first one of each step)
+        check(got > (cost(2) < 2 * cost(1) ? 0.98 : 0.93) * best,
+              "guesses are checked about as well as by the best fixed limits");
     }
     DraftPolicy policy;
     draft_often(policy, line(11, 2.7), 200, 7, [&](DraftPolicy::Chain& chain, float p) {

@@ -17,8 +17,6 @@ constexpr double kForget = 0.99;         // of the lookups' with each step, so t
 constexpr double kFirstGuessWeight = 4, kFirstLookupWeight = 4;
 constexpr double kMargin = 0.03;        // by which a lookup must beat the drafter
 constexpr double kNewSizeDiscount = 0.8;   // a window larger than all before is tried when it may pay
-constexpr int kTrialSteps = 64, kPauseSteps = 256;   // of the drafter
-constexpr double kPauseMargin = 0.05;                // by which steps without it must beat it
 // A repeat's guesses hold the more often the longer it is; these are the shares before any was checked.
 constexpr double kFirstRepeatRate[] = {0.5, 0.75, 0.9, 0.96}, kFirstSeriesRate = 0.95;
 constexpr double kFirstChainRate[] = {0.45, 0.65, 0.8, 0.9};
@@ -30,6 +28,9 @@ constexpr double kChanceEdges[] = {0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.995};
 double CostLine::observe(int n, double ms) {
     n = std::clamp(n, 1, kMost);
     const size_t i = (size_t) n;
+    // The first steps can take 20 times as long, while experts are loaded.  Costs measured against them say nothing.
+    if (is_measured() && ms < get_ms(n) / 2)
+        *this = CostLine(first_slope_);
     if (!is_measured()) {
         scale_ = ms / get_cost(n);
     } else {
@@ -94,18 +95,6 @@ bool DraftPolicy::keep_guess(Chain& chain, float p) const {
     return true;
 }
 
-bool DraftPolicy::choose_drafting() {
-    if (pause_ == 0 && drafting_.steps >= kTrialSteps &&
-        drafting_.get_ms_per_token() > (1 + kPauseMargin) * steps_.get_ms(1)) {
-        pause_ = kPauseSteps;
-        drafting_ = {};
-    }
-    if (pause_ == 0)
-        return true;
-    --pause_;
-    return false;
-}
-
 int DraftPolicy::choose_lookup(int n, GuessSource source, int match) const {
     const double q = get_lookup_rate(source, match);
     double tokens = 1, chance = 1, best_rate = (1 + kMargin) / get_ms_per_token();
@@ -148,8 +137,6 @@ void DraftPolicy::observe(const WindowOutcome& o) {
             ms += drafts_.observe(o.drafted, o.draft_ms);
         if (o.source == GuessSource::Drafter) {
             rate_.add(o.accepted + 1, ms);
-            if (o.drafted > 0)
-                drafting_.add(o.accepted + 1, ms);
         }
     }
     if (o.source != GuessSource::Drafter) {
@@ -174,8 +161,6 @@ void DraftPolicy::change_text() {
     fade(guesses_, 30);
     fade(lookups_, 1);
     fade(chains_, 1);
-    drafting_ = {};
-    pause_ = 0;
 }
 
 double DraftPolicy::get_ms_per_token() const { return rate_.steps > 0 ? rate_.get_ms_per_token() : steps_.get_ms(1); }

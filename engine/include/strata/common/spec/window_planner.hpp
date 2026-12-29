@@ -31,7 +31,6 @@ struct Window {
     int chain = 0;          ///< chained lookup tokens after the T rows (WindowPlanner::chain_drafts)
     int chain_match = 0;
     int rows() const { return T + chain; }
-    bool asks_drafter = true;   ///< whether the drafter should guess the rows 1 .. T - 1
     bool is_lookup() const { return source != GuessSource::Drafter; }
 };
 

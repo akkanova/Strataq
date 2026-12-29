@@ -177,7 +177,7 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
             p.token = d.next;
             p.pos = d.pos;
             const int want = get_want(i);
-            p.limit = is_forced(d) || !planned[i].asks_drafter || (want > 0 && d.draft_cooling) ? 0 :
+            p.limit = is_forced(d) || planned[i].is_lookup() || (want > 0 && d.draft_cooling) ? 0 :
                 settings.model_lookahead < 0 ? want : std::min(want, settings.model_lookahead);
             p.tokens.resize((size_t) std::max(settings.rows, 1));
             p.confidence.resize((size_t) DraftPolicy::kMaxT);
@@ -191,7 +191,7 @@ void Step::prepare(const std::vector<Decoding*>& active, Work& work, int group) 
         const int want = get_want(i);
         std::vector<float> probs((size_t) DraftPolicy::kMaxT);
         DraftContext context{d.planner.get(), probs.data(), d.draft_limits};
-        const bool asks = planned[i].asks_drafter;
+        const bool asks = !planned[i].is_lookup();
         const bool cooling = asks && (model_.propose || model_.propose_batch) && want > 0 && d.draft_cooling;
         if (cooling)
             d.draft_cooling = false;

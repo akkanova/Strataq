@@ -33,7 +33,7 @@ public:
     /// `slope`: what one more costs, as a share of the first one's cost, until two sizes were measured.
     explicit CostLine(double slope) : first_slope_(slope) {}
     /// Notes that `n` took `ms`; gets the time it counted, as one slow step (another program's work) must not price a
-    /// size out.
+    /// size out.  Starts over when a step takes less than half the time expected.
     double observe(int n, double ms);
     /// Gets the time of `n`; before any measurement in units of the first one's cost.
     double get_ms(int n) const;
@@ -86,9 +86,6 @@ public:
     /// Adds the drafter's next guess, whose probability is `p`, to `chain` if it pays; else ends the chain.  It decides
     /// by what is known before the guess is drawn, as leaving out unlikely draws would change the answers.
     bool keep_guess(Chain& chain, float p) const;
-    /// Chooses whether the drafter guesses in the next step; called once a step, as it counts the pause down.  Where even
-    /// the drafter's first guess rarely pays, it pauses, and tries again after a while.
-    bool choose_drafting();
     /// Gets how many of `n` lookup guesses to check instead of asking the drafter; 0: ask it.
     int choose_lookup(int n, GuessSource source, int match = 0) const;
     /// Gets how many of `n` lookup guesses to check after `guesses` of the drafter, all kept with probability `chance`.
@@ -96,7 +93,7 @@ public:
 
     void observe(const WindowOutcome& o);
     /// Readies what was learned for another text: the costs stay, but the shares of kept guesses count for less, so that
-    /// lookups that failed are tried again, and the drafter does not pause.
+    /// lookups that failed are tried again.
     void change_text();
 
     double get_ms_per_token() const;
@@ -128,8 +125,6 @@ private:
         double get_ms_per_token() const { return ms / tokens; }
     };
     Rate rate_;            ///< of the steps without a lookup
-    Rate drafting_;        ///< of those in which the drafter guessed since it last paused
-    int pause_ = 0;        ///< the steps for which it still pauses
     std::array<Share, kChances> guesses_{};
     std::array<Share, kMatches + 1> lookups_{};   ///< the last: series
     std::array<Share, kMatches> chains_{};
