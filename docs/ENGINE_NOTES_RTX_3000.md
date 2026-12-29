@@ -4,6 +4,8 @@
 > on unequal pairs, size the narrower-link card's layer split so its layers fit completely in its VRAM (8 layers on the
 > 3060 beat `auto`'s 4 layers by ~15% decode); single-batch CPU pool (`pool-dep`) + coarse clock cut CPU expert time
 > from 0.094 → 0.079 ms/expert; GPU-side expert planning (`--gpu-expert-plan`) is enabled by default on single cards.
+> With Qwen4-35B-A3B and Mistral 5 Nano the 3080 runs every layer and the 3060 lends it experts, which is faster than
+> any layer split.
 
 Part of [ENGINE_NOTES.md](ENGINE_NOTES.md), which lists all the parts.
 
@@ -536,3 +538,56 @@ for every token at some 660 GB/s, close to what the card's memory can do. Only t
 step reads them once for all of its tokens. Checking three guesses, a step took 22 ms on both cards, making the guesses
 included. So 100 tok/s need 2.2 tokens a step: 1.2 of 3 guesses right. The commit that added the drafter counted 39 to
 44% right in three chats on a Strix Halo.
+
+## Qwen4-35B-A3B on that PC (29 December 2026)
+
+Qwen4-35B-A3B Unbound Q6_K, 27 GB of experts, with `--lookahead 7 --draft-rule speculative --max-context 16384`. As
+with [Mistral 5 Nano](#lent-experts-or-split-layers), there are two ways to use the second card, and lending is the
+faster one: the 3080 runs every layer, and the 3060 computes the experts that it holds at the same time.
+`--layer-split auto` now does that (`take_lenders` in `qwen38/paged_model.cpp`). `--remote-experts off` or
+`--layer-split N` split the layers.
+
+The time to check a window of guesses, by its rows, and the answers' speed for a conversation, a long JSON list and an
+essay (the prompts and temperatures of Basalt-Ampere's benchmark). Two starts each, their mean:
+
+| | 1 row, ms | 2 | 4 | 8 | Conversation, tok/s | List | Essay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3080 alone | 10.0 | 12.2 | 15.8 | 23.6 | 136 | 273 | 130 |
+| `--layer-split 11` | 10.6 | 12.4 | 16.4 | 26.5 | 138 | 237 | 120 |
+| 3060 lends experts | 9.5 | 11.0 | 14.1 | 21.8 | 157 | 287 | 134 |
+
+Reading a prompt is faster too, as the 3080 reads it alone, with the experts it lacks from RAM. `npm run ab`, two
+starts each, before the kernels of the same day were merged:
+
+| Prompt | `--layer-split auto --remote-experts off` | 3060 lends experts |
+| --- | ---: | ---: |
+| 600 tokens | 614 tok/s | 701 tok/s |
+| 4,000 tokens | 1,489 tok/s | 2,542 tok/s |
+| 14,336 tokens | 2,062 tok/s | 2,993 tok/s |
+
+**Do the answers change?** Each lent expert gives bitwise the result the 3080 would give (`lent_window_test`). Only
+the order in which a token's experts are added up differs. With 16 forced tokens and 40% of the used experts lent, the
+next tokens' probabilities moved by a mean KL divergence of 0.002 to 0.003 (two builds) against the 3080 computing all
+of them. Computing them on the CPU moved them by 0.01 to 0.04. Greedy answers of two starts differ in any case, with
+one card or two, because which experts a GPU holds depends on what it did before.
+
+What else made the steps faster, on one card too:
+
+- **Moving experts** between RAM and the GPU stopped the answer for 1 to 4 ms a step on average. It now happens while
+  the drafter guesses and the next step runs (`PagedModelFacts::adapts_beside_guessing`): 0.04 to 0.3 ms.
+- **One step of 1.4 s after each prompt** waited for the pages that the prompt had borrowed (`fill_experts`).
+- **Reading the CPU's answer** took the 3080 70 us a layer at 8 rows, even when the CPU had nothing to compute
+  (`lane_wait_add_kernel` read the same marks over PCIe for every 4 numbers). That was 2.8 ms of a window.
+
+What was tried and dropped:
+
+- **Giving the 3080 back its most used lent experts.** The 3060 computes 10 to 37% of the experts, by text. Taking all
+  of them back made a window of 8 rows 2 ms slower, as the 3080 then does all the work. Limits of 15 to 30% for the
+  3060 made it at most 0.5 ms faster and the moves 0.4 ms slower.
+- **Sending the 3060 less.** Its inputs now go as 8-bit blocks, 2.3 KB a token instead of 8. That did not show in the
+  step times.
+- **More experts side by side on the 3060** (14 instead of 6): no difference.
+
+**What is left.** The 3080 still waits about 50 us a layer for the 3060, most in the layers whose experts are Q8_0.
+The output layer takes 1.5 ms at 8 rows; Basalt-Ampere also splits that between the cards. Qwen3.8 was not measured
+with a lender, so it still splits its layers. Nobody has compiled or measured this on AMD cards.
