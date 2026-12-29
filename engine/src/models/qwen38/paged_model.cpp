@@ -47,6 +47,7 @@
 #include "strata/models/qwen38/lent_window.hpp"
 #include "strata/models/qwen38/model.hpp"
 #include "strata/models/qwen38/options.hpp"
+#include "strata/models/qwen38/prefill/kernels.hpp"
 #include "strata/models/qwen38/session_identity.hpp"
 #include "strata/models/qwen38/stage_reserve.hpp"
 
@@ -87,6 +88,8 @@ constexpr double kCpuExpertMs = 0.035;
 constexpr size_t kWindowGraphs = 64;
 /// The largest chunk a prompt is read in with `--prefill auto` or no --prefill: the old engine's auto ceiling.
 constexpr int64_t kPromptCeiling = 8192;
+/// And where larger ones were measured (get_prompt_ceiling).
+constexpr int64_t kLargePromptCeiling = 16384;
 /// PagedModelFacts::points_while_reading: a chat's prompt asks for up to three, and each takes 118 MB meanwhile.
 constexpr int kPointsInRead = 3;
 
@@ -498,6 +501,7 @@ void start_lane(Model& m, const ModelCards& model_cards, SplitDrive* split);
 /// integrated GPU, which `dev` names); on a layer split only with no PCIe share, which the GPU's plan does not give a
 /// split's cards (their share and peer GPUs: the pool's plan).
 bool is_gpu_plan_chosen(const SplitDrive* split, size_t k, int dev);
+int64_t get_prompt_ceiling(int device);
 std::string get_unsupported_reason(const Model& m);
 /// Selects the single-gfx1151 IQ3_S policy; the verifier applies it only to fully resident batch graphs.
 bool should_inline_resident_shared(const Model& m);
@@ -575,7 +579,8 @@ int run_paged_engine(int argc, char** argv) {
         o.pcie_mode = "direct";
     // The engine lends the prompt paths their buffers from the page pools, for each prompt the largest chunk up to
     // --prefill (a ceiling here) that they can lend then
-    if (o.prefill_chunk <= 0)
+    const bool auto_ceiling = o.prefill_chunk <= 0;
+    if (auto_ceiling)
         o.prefill_chunk = kPromptCeiling;
     if (o.resident_budget > 0 && settings.ram_mib < 0)
         settings.ram_mib = (int64_t) (o.resident_budget >> 20);
@@ -608,6 +613,8 @@ int run_paged_engine(int argc, char** argv) {
     };
     strata::serve::get_protocol().start_status("Reading the model's weights");
     if (const int status = m.load(); status != 0) return status;
+    if (auto_ceiling && model_cards.size() == 1)
+        m.o.prefill_chunk = get_prompt_ceiling(cards[lent.size()].dev);
     drafting = drafting && !o.mtp.empty();   // (Model::load clears --mtp when the drafter does not load)
     settings.drafter = settings.drafter && drafting;
     if (const int status = m.build_hit_tables(false); status != 0) return status;
@@ -985,6 +992,18 @@ uint64_t get_head_bind_bytes(const Model& m, const ModelCard& card) {
 
 /// Gets what card `mc`'s prompt path borrows to read in chunks of `chunk` tokens (Prefill::bytes_needed and
 /// host_bytes_needed); `hand_off`: the card hands its rows to a next one.
+/// Gets the default of --prefill for a model on the one card `device`.  Larger chunks copy the missing experts fewer
+/// times, but take more memory from the resident ones, which the answer waits for: with Qwen4-35B-A3B on an RTX 3080
+/// 20 GB, reading 12,950 tokens and writing 300 took 4.40 s in one chunk and 4.67 s in two (4 starts).
+int64_t get_prompt_ceiling(int device) {
+    const strata::core::OnDevice on(device);
+    std::string name;
+    uint64_t total = 0, free = 0;
+    bool integrated = false;
+    strata::core::read_gpu_memory(device, name, total, free, integrated);
+    return total >= (15ull << 30) && strata::prefill::runs_here_as_measured(-1) ? kLargePromptCeiling : kPromptCeiling;
+}
+
 strata::serve::PromptBuffers get_prompt_bytes(const Model& m, const ModelCard& mc, int64_t chunk, bool hand_off) {
     return {strata::prefill::Prefill::bytes_needed(m.g, *mc.own, chunk, m.srcp != nullptr),
             strata::prefill::Prefill::host_bytes_needed(chunk, hand_off)};

@@ -524,14 +524,21 @@ inline const MmqPlan& mmq_plan() {
 }
 // the FP16 buffers (Xs, Hh): only for the FP16 fallback path
 inline bool fp16_bufs(const MmqPlan& mp) { return mp.fallback; }
-// STRATA_PF_GROUP_SCRATCH=1 (opt-in): on a layout whose every layer takes MMQ (no fused experts, no FP16 fallback or pf_wmma), the
+// STRATA_PF_GROUP_SCRATCH (on for Qwen4-35B-A3B on CUDA, where it was measured; else opt-in): on a layout whose every layer takes MMQ (no fused experts, no FP16 fallback or pf_wmma), the
 // gate/up output, its SwiGLU and its q8_1 copy (GU, H, Hq) hold one expert group's rows instead of the whole chunk's:
 // a group's products read them and are done with them before the next group starts, so the products and the bits are
 // the ones of the chunk-sized buffers.  ~84 KB a token less, which lets a bigger chunk fit in the slots the prompt
 // path borrows (fewer chunks: every streamed expert crosses PCIe fewer times per token).  A group whose rows pass the
 // cap runs as sub-ranges of its experts (one expert holds at most T rows: a token routes to an expert once).
 inline bool pf_group_scratch() {
-    static const bool on = strata::settings().is_on("pf-group-scratch", false);
+    static const int asked = strata::settings().tri("pf-group-scratch");
+#if defined(STRATA_USE_HIP)
+    static const bool on = asked == 1;
+#else
+    static const bool on = asked == 1 || (asked != 0 && core::with_kernel_shape([]<class Shape>() {
+        return Shape::g.ssm_v_heads == 32;
+    }));
+#endif
     if (!on) return false;
     // decided once, with a line saying why when it stays off (recommend, never force: the switch is ignored, the prompt path is as before)
     static const bool ok = [] {
@@ -540,7 +547,7 @@ inline bool pf_group_scratch() {
         if (!mp.any || fp16_bufs(mp)) why = "the prompt path runs the FP16 path or pf_wmma here, not MMQ";   // the FP16 path's or pf_wmma's buffers
         else for (char c : mp.layer) if (!c) { why = "a layer does not take MMQ"; break; }
         if (why == nullptr) for (char c : mp.direct) if (c) { why = "STRATA_MMQ_DIRECT is on for a layer (its guard tables are per whole group)"; break; }   // per whole group
-        if (why != nullptr)
+        if (why != nullptr && asked == 1)
             std::fprintf(stderr, "strata prefill: STRATA_PF_GROUP_SCRATCH=1 is ignored: %s%s", why, "\n");
         return why == nullptr;
     }();
