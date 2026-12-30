@@ -131,6 +131,9 @@ export interface ChatTurn {
     sender?: 'user' | 'harness';
     /** Display order for turns recorded by timeline-aware clients. */
     parts?: TurnPart[];
+    /** Indexes in `parts` where the model's responses after the first begin, so that the turn can
+     *  be sent to the model again as the messages it was (absent in turns saved by older versions). */
+    stepStarts?: number[];
     /** Raw text or Markdown content. */
     content: string;
     /** Reasoning / thinking text streamed by the model. */

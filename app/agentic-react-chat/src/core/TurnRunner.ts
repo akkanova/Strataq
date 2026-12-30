@@ -47,6 +47,7 @@ export class TurnRunner {
             id: makeId('turn'),
             role: 'assistant',
             parts: [],
+            stepStarts: [],
             content: '',
             harness: settings.harness,
             model: settings.model,
@@ -85,6 +86,7 @@ export class TurnRunner {
                 if (event.kind === 'step_end') {
                     stepStartedAt = performance.now();
                     isNewStep = true;
+                    recordAgentEvent(turn, event);
                     if (conversation.hasSoonFollowups()) {
                         run.abort(FOLLOWUP_INTERRUPT);
                     }

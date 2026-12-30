@@ -24,6 +24,8 @@ export function recordAgentEvent(turn: ChatTurn, event: AgentEvent): void {
         turn.metrics = addResponseMetrics(turn.metrics, event.metrics);
     } else if (event.kind === 'notice') {
         turn.notice = event.text;
+    } else if (event.kind === 'step_end') {
+        turn.stepStarts?.push(turn.parts?.length ?? 0);
     }
 }
 

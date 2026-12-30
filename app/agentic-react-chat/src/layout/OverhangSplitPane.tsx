@@ -13,7 +13,8 @@ export type OverhangFocus = 'left' | 'right';
  *  preferred size when space is abundant, but never shrinks below it unless the container itself
  *  is narrower. When `leftPreferred + rightPreferred > containerWidth`, the focused pane
  *  overhangs the unfocused pane in front (`zIndex: 2` vs `1`), and dragging the divider adjusts
- *  only the focused pane's preferred width. */
+ *  only the focused pane's preferred width. When both fit, `lastResized` keeps its preferred width
+ *  and the other pane takes the rest, so that moving the focus resizes nothing. */
 export interface OverhangGeometry {
     overhanging: boolean;
     leftWidth: number;
@@ -29,6 +30,7 @@ export function computeOverhangGeometry(
     leftMin: number,
     rightMin: number,
     focused: OverhangFocus,
+    lastResized = focused,
 ): OverhangGeometry {
     const W = Math.max(0, containerWidth);
     const lPref = Math.max(leftMin, leftPreferred);
@@ -39,9 +41,7 @@ export function computeOverhangGeometry(
     }
 
     if (lPref + rPref <= W) {
-        // Both fit with room to spare: the unfocused side absorbs extra space so dragging the
-        // focused divider directly tracks the pointer while neither side shrinks below preferred.
-        const leftWidth = focused === 'left' ? lPref : W - rPref;
+        const leftWidth = lastResized === 'left' ? lPref : W - rPref;
         const rightWidth = W - leftWidth;
         return { overhanging: false, leftWidth, rightWidth, dividerX: leftWidth };
     }
@@ -84,6 +84,7 @@ export const OverhangSplitPane = reactive(function OverhangSplitPane(p: Overhang
     const [localLeft, setLocalLeft] = useState(typeof p.leftPreferred === 'number' ? p.leftPreferred : 600);
     const [localRight, setLocalRight] = useState(typeof p.rightPreferred === 'number' ? p.rightPreferred : 700);
     const [localFocus, setLocalFocus] = useState<OverhangFocus>('right');
+    const [lastResized, setLastResized] = useState<OverhangFocus>('right');
 
     const leftMin = p.leftMinWidth ?? 240;
     const rightMin = p.rightMinWidth ?? 160;
@@ -156,22 +157,25 @@ export const OverhangSplitPane = reactive(function OverhangSplitPane(p: Overhang
     }, [p.rightOpen]);
 
     const geom = computeOverhangGeometry(
-        containerWidth, leftHolder.get(), rightHolder.get(), leftMin, rightMin, focused,
+        containerWidth, leftHolder.get(), rightHolder.get(), leftMin, rightMin, focused, lastResized,
     );
+    const activeWidth = focused === 'right' ? geom.rightWidth : geom.leftWidth;
 
     const activeHolder = useMemo<Holder<number>>(() => ({
-        get: () => (focused === 'right' ? rightHolder.get() : leftHolder.get()),
+        // The width shown, which can exceed the preferred one, so that the divider doesn't jump
+        get: () => activeWidth,
         set: (proposed: number) => {
             const min = focused === 'right' ? rightMin : leftMin;
             const max = containerWidth > 0 ? Math.max(min, containerWidth) : proposed;
             const clamped = Math.max(min, Math.min(max, proposed));
+            setLastResized(focused);
             if (focused === 'right') {
                 rightHolder.set(clamped);
             } else {
                 leftHolder.set(clamped);
             }
         },
-    }), [focused, leftHolder, rightHolder, leftMin, rightMin, containerWidth]);
+    }), [focused, activeWidth, leftHolder, rightHolder, leftMin, rightMin, containerWidth]);
 
     function setFocus(next: OverhangFocus) {
         if (p.onFocusChange) {
@@ -196,7 +200,6 @@ export const OverhangSplitPane = reactive(function OverhangSplitPane(p: Overhang
 
     const activeMin = focused === 'right' ? rightMin : leftMin;
     const activeMax = containerWidth > 0 ? Math.max(activeMin, containerWidth) : undefined;
-    const activeCurrent = focused === 'right' ? geom.rightWidth : geom.leftWidth;
 
     return (
         <div ref={containerRef} {...makePartProps(p, cx('arc-overhang-root', geom.overhanging && 'arc-overhanging'))}>
@@ -237,7 +240,7 @@ export const OverhangSplitPane = reactive(function OverhangSplitPane(p: Overhang
                 aria-label={t('Resize panels')}
                 aria-valuemin={activeMin}
                 aria-valuemax={activeMax}
-                aria-valuenow={Math.round(activeCurrent)}
+                aria-valuenow={Math.round(activeWidth)}
                 xValue={activeHolder}
                 xPerPixel={focused === 'right' ? -1 : 1}
                 onKeyDown={handleDividerKeyDown}

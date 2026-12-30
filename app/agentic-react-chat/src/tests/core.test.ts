@@ -18,6 +18,7 @@ import type {
     AgentRunRequest,
     AgentSessionOptions,
     ChatTurn,
+    EffortLevel,
     InferenceEvent,
     InferenceProvider,
     InferenceRequest,
@@ -536,6 +537,49 @@ describe('ArcViewModel', () => {
         expect(thread.turns[3].content).toBe('Doubled is 10.');
         expect(thread.contextUsage).toEqual({ usedTokens: 107, maxTokens: 8192 });
         expect(thread.vm.catalog.threads[0].contextTokens).toBe(107);
+    });
+
+    it('Bug_2026_12_reloadedToolTurn: sends a tool-using turn after a restart exactly as before it', async () => {
+        const { provider, calls } = makeScriptedProvider(async function* (_request, call) {
+            const id = `c${call}`;
+            if (call === 1) {
+                yield { kind: 'reasoning', text: 'First I look.' };
+                yield { kind: 'content', text: 'Looking.' };
+                yield { kind: 'tool_call', id, name: 'show', arguments: { at: 1 } };
+                yield { kind: 'content', text: 'And there.' };
+                yield { kind: 'tool_call', id: 'c1b', name: 'show', arguments: { at: 2 } };
+            } else if (call <= 3) {
+                // Two responses in a row that only call a tool
+                yield { kind: 'tool_call', id, name: 'show', arguments: {} };
+            } else {
+                yield { kind: 'reasoning', text: 'Now I know.' };
+                yield { kind: 'content', text: 'Done.' };
+            }
+            yield { kind: 'done', metrics: {}, finish: call <= 3 ? 'tool_calls' : 'stop' };
+        });
+        const plugin: ToolPlugin = {
+            id: 'show',
+            tools: [{
+                name: 'show',
+                description: 'Shows a page',
+                parameters: { type: 'object' },
+                async execute(_args, ctx) {
+                    ctx.emitHtmlLink({ path: 'a.html', title: 'A', workspaceMode: 'browser' });
+                    return { ok: true, text: 'shown' };
+                },
+            }],
+        };
+        const options = makeRestartableOptions({ provider, autoTitle: false, plugins: [plugin] });
+        const thread = await startChat(options);
+        await thread.send('Go');
+        await thread.send('More');
+        const reopened = await restartChat(thread, options);
+        await reopened.send('Again');
+
+        const [before, after] = [calls.at(-2)!, calls.at(-1)!].map(call => call.messages);
+        expect(before.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'tool', 'tool',
+            'assistant', 'tool', 'assistant', 'tool', 'assistant', 'user']);
+        expect(after.slice(0, before.length)).toEqual(before);
     });
 
     it('Bug_2026_12_A: totals token metrics over every response of a tool loop', async () => {
@@ -1927,10 +1971,6 @@ describe('conversations kept across leaving them and restarts', () => {
         expect(sent.draftText).toBe('');
         expect(summarizeTurns(sent.turns)).toEqual(['first', 'A:']);
     });
-
-    function makeRestartableOptions(options: ArcViewModelOptions): ArcViewModelOptions {
-        return { store: makeMemoryStore(), settingsStorage: makeMemorySettingsStorage(), ...options };
-    }
 });
 
 describe('model selection', () => {
@@ -1974,6 +2014,30 @@ describe('model selection', () => {
         await vm.select(first.id);
         expect([vm.active?.model, vm.active?.effort]).toEqual(['big', undefined]);
         expect([second.model, second.effort]).toEqual(['small', 'low']);
+    });
+
+    it('Bug_2026_12_withdrawnModel: uses the default model while the saved one is not offered', async () => {
+        const { provider, calls } = makeScriptedProvider(() => reply('OK'));
+        const options = makeRestartableOptions({ provider, autoTitle: false });
+        const offer = (id: string, efforts?: EffortLevel[]) => {
+            provider.listModels = async () => [{ id, isDefault: true, efforts }];
+        };
+        offer('first');
+        let thread = await startChat(options);
+        thread.setModel('first');
+        thread.setEffort('high');
+        await thread.send('one');
+        offer('second');
+        thread = await restartChat(thread, options);
+        expect(thread.model).toBe('second');
+        await thread.send('two');
+        expect(calls.map(call => [call.model, call.effort])).toEqual([['first', 'high'], ['second', 'high']]);
+        offer('third', ['low']);
+        expect((await restartChat(thread, options)).effort).toBeUndefined();
+        offer('first');
+        expect((await restartChat(thread, options)).model).toBe('first');
+        provider.listModels = async () => [];
+        expect((await restartChat(thread, options)).model).toBe('first');
     });
 });
 
@@ -2770,6 +2834,11 @@ async function startChat(options: ArcViewModelOptions): Promise<ThreadViewModel>
 async function restartChat(thread: ThreadViewModel, options: ArcViewModelOptions): Promise<ThreadViewModel> {
     await thread.vm.catalog.settleWrites();
     return startChat(options);
+}
+
+/** Adds stores to `options`, for tests that pass them to both `startChat` and `restartChat`. */
+function makeRestartableOptions(options: ArcViewModelOptions): ArcViewModelOptions {
+    return { store: makeMemoryStore(), settingsStorage: makeMemorySettingsStorage(), ...options };
 }
 
 function getThreadIds(vm: ArcViewModel): string[] {

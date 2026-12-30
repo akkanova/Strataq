@@ -290,9 +290,14 @@ export class ThreadViewModel {
         return this.vm.models.findHarness(this.state.harnessId);
     }
 
-    /** The chosen model, or else the harness's default model (if it lists any). */
+    /** The chosen model if the harness offers it (or lists no models), or else the harness's default
+     *  model. A local server stops offering a model when it loads another. */
     get model(): string | undefined {
-        return this.state.model ?? this.vm.models.getDefaultModel(this.state.harnessId);
+        const { harnessId, model } = this.state;
+        const { models } = this.vm;
+        const defaultModel = models.getDefaultModel(harnessId);
+        return model === undefined || (defaultModel !== undefined && !models.findModelInfo(harnessId, model))
+            ? defaultModel : model;
     }
 
     /** The `ModelInfo` of `model`. */
@@ -305,9 +310,12 @@ export class ThreadViewModel {
         return { ...this.harness.getCapabilities?.(), ...this.modelInfo?.capabilities };
     }
 
-    /** The chosen effort level, or else the model's `getDefaultEffort`. */
+    /** The chosen effort level if the model accepts it, or else the model's `getDefaultEffort`. */
     get effort(): EffortLevel | undefined {
-        return this.state.effort ?? this.vm.models.getDefaultEffort(this.state.harnessId, this.model);
+        const { harnessId, effort } = this.state;
+        const accepted = this.modelInfo?.efforts;
+        return effort && (accepted?.includes(effort) ?? true)
+            ? effort : this.vm.models.getDefaultEffort(harnessId, this.model);
     }
 
     /** The folder the agent works in. */

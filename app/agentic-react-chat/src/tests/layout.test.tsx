@@ -51,6 +51,14 @@ describe('computeOverhangGeometry', () => {
         expect(leftFocused.rightWidth).toBe(700);
         expect(leftFocused.dividerX).toBe(600);
     });
+
+    it('keeps the width of the pane resized last, whichever is focused, when both fit', () => {
+        const widths = (['left', 'right'] as const).map(focused => {
+            const g = computeOverhangGeometry(1600, 600, 700, 240, 160, focused, 'right');
+            return [g.leftWidth, g.rightWidth, g.dividerX];
+        });
+        expect(widths).toEqual([[900, 700, 900], [900, 700, 900]]);
+    });
 });
 
 describe('placePopover', () => {
@@ -97,6 +105,25 @@ describe('OverhangSplitPane & SplitPane', () => {
         );
         fireEvent.pointerDown(screen.getByText('ChatPane'));
         expect(onFocus).toHaveBeenCalledWith('left');
+    });
+
+    it('Bug_2026_12_focusResizesPanes: changes widths when the divider moves, not when a pane is clicked', () => {
+        const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1600);
+        render(<OverhangSplitPane rightOpen left={<div>ChatPane</div>} right={<div>RightPane</div>} />);
+        clientWidth.mockRestore();
+        const getWidths = () => ['ChatPane', 'RightPane'].map(text => (
+            screen.getByText(text).parentElement!.style.width));
+        expect(getWidths()).toEqual(['900px', '700px']);
+        fireEvent.pointerDown(screen.getByText('ChatPane'));
+        expect(getWidths()).toEqual(['900px', '700px']);
+
+        // The divider moves on from where it is shown
+        fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowLeft' });
+        expect(getWidths()).toEqual(['880px', '720px']);
+        fireEvent.pointerDown(screen.getByText('RightPane'));
+        expect(getWidths()).toEqual(['880px', '720px']);
+        fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowRight' });
+        expect(getWidths()).toEqual(['900px', '700px']);
     });
 
     it('renders SplitPane with draggable separator', () => {

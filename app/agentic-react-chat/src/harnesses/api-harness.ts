@@ -1,3 +1,4 @@
+import { getTurnParts } from '../turn-parts.js';
 import type {
     AgentEvent,
     AgentHarness,
@@ -8,6 +9,7 @@ import type {
     HarnessBilling,
     InferenceProvider,
     ProviderMessage,
+    ToolCallRecord,
     ToolCallResult,
     ToolDefinition,
     ToolExecutionContext,
@@ -266,33 +268,47 @@ function makeApiSession(
     }
 }
 
-/** Converts `turn` to wire messages, without reasoning that another harness than `harnessId` did. */
+/** Converts `turn` to wire messages: for an assistant turn, one for each response of the model,
+ *  followed by the results of its tool calls. If the turn has `stepStarts`, these equal the messages
+ *  that `run` recorded, so that a conversation reopened later keeps its prefix. Leaves out reasoning
+ *  that another harness than `harnessId` did. */
 function convertTurn(turn: ChatTurn, harnessId: string): ProviderMessage[] {
     if (turn.role === 'user') {
         return [{ role: 'user', content: turn.content, pictures: turn.pictures }];
     }
-    const reasoning = turn.harness === undefined || turn.harness === harnessId ? turn.reasoning : undefined;
-    const reply: ProviderMessage = { role: 'assistant', content: turn.content, reasoning };
-    if (!turn.toolCalls?.length) {
-        return [reply];
-    }
-    const messages: ProviderMessage[] = [
-        {
-            role: 'assistant',
-            content: '',
-            toolCalls: turn.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args })),
-        },
-        ...turn.toolCalls.map((call): ProviderMessage => ({
-            role: 'tool',
-            toolCallId: call.id,
-            content: call.result?.text ?? '',
-            pictures: call.result?.pictures,
-        })),
-    ];
-    if (turn.content || reasoning) {
-        messages.push(reply);
-    }
+    const seesReasoning = turn.harness === undefined || turn.harness === harnessId;
+    const messages: ProviderMessage[] = [];
+    let content = '';
+    let reasoning = '';
+    let calls: ToolCallRecord[] = [];
+    getTurnParts(turn).forEach((part, index) => {
+        const isText = part.kind === 'content' || part.kind === 'reasoning';
+        // In turns that lack `stepStarts`, text after tool calls probably begins a response
+        if (turn.stepStarts?.includes(index) ?? (isText && calls.length > 0)) {
+            endResponse();
+        }
+        if (part.kind === 'content') {
+            content += turn.content.slice(part.start, part.end);
+        } else if (part.kind === 'reasoning' && seesReasoning) {
+            reasoning += turn.reasoning?.slice(part.start, part.end) ?? '';
+        } else if (part.kind === 'toolCalls') {
+            calls.push(...turn.toolCalls?.slice(part.index, part.index + 1) ?? []);
+        }
+    });
+    endResponse();
     return messages;
+
+    function endResponse(): void {
+        if (content || reasoning || calls.length > 0) {
+            messages.push(makeAssistantWireMessage(content, reasoning,
+                calls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args }))));
+        }
+        for (const { id, result } of calls) {
+            messages.push({ role: 'tool', toolCallId: id, content: result?.text ?? '', pictures: result?.pictures });
+        }
+        content = reasoning = '';
+        calls = [];
+    }
 }
 
 /** Runs `call` with `tool`, timing it and turning a missing tool or an exception into a failed

@@ -1,3 +1,4 @@
+import { getTurnParts } from '../turn-parts.js';
 import type {
     ChatTurn, HtmlFileLink, InlineHtmlBlock, QuestionRecord, ThreadAnnotations, ToolCallRecord, TurnPart,
 } from '../types.js';
@@ -124,7 +125,7 @@ export function decomposeTurn(turn: ChatTurn, index: number, context: TurnDecomp
     function decomposeAssistantTurn(): TurnBlock[] {
         const isLast = index === context.turns.length - 1;
         const isStreaming = context.isStreaming && isLast;
-        const parts = turn.parts ?? getLegacyParts(turn);
+        const parts = getTurnParts(turn);
         const groups = findWorkGroups(turn, parts, isStreaming);
         const blocks: TurnBlock[] = [];
         for (let i = 0; i < parts.length; i++) {
@@ -219,19 +220,4 @@ export function getTurnBlockAnnotationKey(block: TurnBlock): string | undefined 
         return block.annotationKey;
     }
     return block.kind === 'tool' ? `tool:${block.call.id}` : undefined;
-}
-
-/** The parts of a turn saved before turns recorded their order. */
-function getLegacyParts(turn: ChatTurn): TurnPart[] {
-    const parts: TurnPart[] = [];
-    if (turn.reasoning) {
-        parts.push({ kind: 'reasoning', start: 0, end: turn.reasoning.length });
-    }
-    for (const kind of ['toolCalls', 'questions', 'htmlLinks', 'inlineHtml'] as const) {
-        turn[kind]?.forEach((_, index) => parts.push({ kind, index }));
-    }
-    if (turn.content) {
-        parts.push({ kind: 'content', start: 0, end: turn.content.length });
-    }
-    return parts;
 }
