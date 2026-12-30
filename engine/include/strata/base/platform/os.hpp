@@ -524,9 +524,11 @@ inline void* huge_alloc(size_t bytes, size_t* got = nullptr) {
 #endif
 }
 
-/// Anonymous memory on NUMA node `node` of `nodes` (node < 0 or nodes < 2: wherever the first touch puts it), on huge
-/// pages where the OS gives them; nullptr if it cannot be had.
-inline void* anon_alloc(size_t bytes, int node, int nodes) {
+/// Anonymous memory on NUMA node `node` of `nodes` (node < 0 or nodes < 2: wherever the first touch puts it);
+/// nullptr if it cannot be had.  `huge`: on huge pages where the OS gives them, else never.  Not for memory that is
+/// taken while the engine serves: beside a large page-locked pool Linux finds no free 2 MB blocks, and looks for one at
+/// each touch.
+inline void* anon_alloc(size_t bytes, int node, int nodes, bool huge = true) {
 #if defined(_WIN32)
     if (node >= 0 && nodes > 1)
         return VirtualAllocExNuma(GetCurrentProcess(), nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE,
@@ -535,7 +537,7 @@ inline void* anon_alloc(size_t bytes, int node, int nodes) {
 #else
     void* m = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (m == MAP_FAILED) return nullptr;
-    madvise(m, bytes, MADV_HUGEPAGE);
+    madvise(m, bytes, huge ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
     if (node >= 0 && nodes > 1) {
         unsigned long mask[4] = {0, 0, 0, 0};
         mask[node / 64] = 1ul << (node % 64);

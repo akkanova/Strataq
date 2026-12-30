@@ -74,7 +74,8 @@ struct Scratch {
             return false;
         release();
         cap = (size_t) ((total + (1u << 20) - 1) >> 20 << 20);
-        buf = (uint8_t*) anon_alloc(cap, -1, 1);
+        // (on huge pages, a prompt of 1,916 tokens took 29 s instead of 5: docs/ENGINE_NOTES_RTX_3000.md, "Stalls")
+        buf = (uint8_t*) anon_alloc(cap, -1, 1, false);
         if (buf == nullptr) {
             cap = 0;
             return false;
