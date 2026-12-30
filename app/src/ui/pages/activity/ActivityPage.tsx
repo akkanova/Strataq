@@ -12,6 +12,7 @@ import { stopRequests } from '../../data/model-actions.ts';
 import { callApi, server$, usePolling } from '../../data/server.ts';
 import { t } from '../../i18n.ts';
 import { ContextViewer } from './ContextViewer.tsx';
+import { ExpertSection } from './ExpertSection.tsx';
 import { RequestHistory } from './RequestHistory.tsx';
 import { SpeedCards } from './SpeedCards.tsx';
 
@@ -29,6 +30,7 @@ export const ActivityPage = observer(function ActivityPage() {
                 <FlexColumn gap={12}>{active.map(r => <ActiveRequest key={r.id} request={r}/>)}</FlexColumn>
             </Section>}
             <SpeedCards history={server$.history.get()} active={active} hardware={hardware}/>
+            <ExpertSection/>
             <RequestHistory/>
             <ContextViewer/>
         </PageColumn>);

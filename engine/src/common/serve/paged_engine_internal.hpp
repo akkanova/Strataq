@@ -12,6 +12,7 @@
 #include "strata/common/experts/card_rules.hpp"
 #include "strata/common/kernels/routing_stats.hpp"
 #include "strata/common/experts/expert_swaps.hpp"
+#include "strata/common/experts/expert_uses.hpp"
 #include "strata/common/experts/ram_tier.hpp"
 #include "strata/common/kernels/window_limits.hpp"
 #include "strata/common/serve/decode_selection.hpp"
@@ -804,6 +805,8 @@ private:
         /// prompt tokens read, and the time reading them (read_prompt's, less the turns it gives decoding)
         std::atomic<int64_t> prompt_tokens{0}, prompt_us{0};
     } totals_;
+    /// The trunk's experts the decode steps used, for the status line too; not open for a model without experts.
+    strata::core::ExpertUses expert_uses_;
 };
 
 /// Gets Windows' remaining allocation capacity for get_ram_room, without an automatic reserve.

@@ -6,9 +6,10 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { AsyncQueue } from '../base/async-queue.ts';
-import { type DoneStats, type EngineStatus, type FinishReason, type MemoryReport,
+import { type DoneStats, type EngineStatus, type ExpertUses, type FinishReason, type MemoryReport,
     type RequestProgress } from '../base/engine-types.ts';
 import { ProblemError, type Problem } from '../base/problems.ts';
+import { ExpertUseHistory } from './expert-use-history.ts';
 
 /** How to start an engine program: its path, arguments (without `--serve`), folder and environment. */
 export interface EngineCommand {
@@ -33,7 +34,7 @@ export type GenerationEvent =
 
 /** A line from an engine (docs/contracts/protocol.md), or `progress`, which the client takes from `status`. */
 interface EngineMessage {
-    status?: EngineStatus;
+    status?: EngineStatus & { expert_uses?: ExpertUses };
     ready?: { maxContext: number; info: Record<string, number | string | boolean> };
     /** The command the line answers, which `done` or `error` ends. */
     id?: string;
@@ -94,6 +95,8 @@ export class Engine extends EventEmitter {
     maxContext = 0;
     /** Gets the latest status line; undefined after the engine exits. */
     status?: EngineStatus;
+    /** How often the experts were used, from the status lines. */
+    readonly expertUses = new ExpertUseHistory();
     /** The latest error: or fatal diagnostic, shown even if the engine keeps running. */
     problem?: Problem;
     /** Gets the last lines of the engine's log, for error messages. */
@@ -364,11 +367,15 @@ export class Engine extends EventEmitter {
         if (message.id !== undefined) {
             this.answers.get(message.id)?.push(message);
         } else if (message.status) {
-            this.status = message.status;
-            for (const r of message.status.requests ?? [])
+            // (the expert counts are long, and the status goes to every page each time: they are kept apart)
+            const { expert_uses, ...status } = message.status;
+            if (expert_uses)
+                this.expertUses.add(status.seconds, expert_uses);
+            this.status = status;
+            for (const r of status.requests ?? [])
                 if (r.state === 'reading' && r.total)
                     this.answers.get(r.id)?.push({ progress: r });
-            this.emit('status', message.status);
+            this.emit('status', status);
         }
     }
 

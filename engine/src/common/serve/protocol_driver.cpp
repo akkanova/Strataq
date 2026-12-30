@@ -58,7 +58,10 @@ void Driver::serve() {
     sleep_step();
     protocol.set_doing("");
     publish();
-    protocol.set_hooks({[](Json& status) { status.add("decode", Json::object().add("steps", 0)); },
+    protocol.set_hooks({[](Json& status) {
+                            status.add("decode", Json::object().add("steps", 0))
+                                .add("expert_uses", Json::raw(R"({"experts":4,"uses":[3,1],"vram_uses":[3,0]})"));
+                        },
                         [this](const Command&) -> std::optional<Json> {
                             return Json::object().add("ageMs", 1).add("done", Json::raw(published));
                         }});

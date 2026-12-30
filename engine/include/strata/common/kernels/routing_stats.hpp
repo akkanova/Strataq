@@ -1,9 +1,9 @@
 #pragma once
 // The decode steps' routing, counted on the GPU for the Monitor's experts/token and PRES (the paged engine's `status`
-// line), and a record of which experts they reach (the paged engine's record_experts), process-wide like
-// strata/base/gpu/traffic.hpp's counts.  The totals live in host-mapped memory, so the GPU
-// adds to them and the CPU reads them without a copy or a wait.  There is one per layer: a layer's passes run in
-// order on one stream, so no two writers meet.
+// line), how often they reach each expert (the app's expert map), and a record of which experts they reach (the paged
+// engine's record_experts), process-wide like strata/base/gpu/traffic.hpp's counts.  The totals live in host-mapped
+// memory, so the GPU adds to them and the CPU reads them without a copy or a wait.  There is one per layer: a layer's
+// passes run in order on one stream, so no two writers meet.
 
 #include "strata/base/gpu/runtime.hpp"
 #include <cstdint>
@@ -24,7 +24,8 @@ struct Switches {
     int64_t counting = 0;    ///< set_routing_counting's
     int64_t recording = 0;   ///< record_routed_experts'
 };
-/// per layer, then the Switches, then per layer the record's words (a bit per expert)
+/// per layer, then the Switches, then per layer the record's words (a bit per expert), then per layer and expert its
+/// uses
 inline RoutingCounts* host = nullptr;
 inline RoutingCounts* device = nullptr;   ///< host as the GPU addresses it
 inline int layers = 0, experts = 0, shared = 0;
@@ -34,6 +35,8 @@ inline int get_words() { return (experts + 31) / 32; }
 inline Switches* get_switches(RoutingCounts* base) { return reinterpret_cast<Switches*>(base + layers); }
 /// Finds the expert bitmaps stored after the controls.
 inline uint32_t* get_record(RoutingCounts* base) { return reinterpret_cast<uint32_t*>(get_switches(base) + 1); }
+/// Finds the experts' uses stored after the bitmaps.
+inline uint32_t* get_uses(RoutingCounts* base) { return get_record(base) + layers * get_words(); }
 }  // namespace routing_detail
 
 /// Allocates the totals of `n_layers` layers of `n_experts` routed experts, each row also running `n_shared`; a
@@ -44,7 +47,7 @@ inline void init_routing_counts(int n_layers, int n_experts, int n_shared) {
     experts = n_experts;
     shared = n_shared;
     const size_t bytes = sizeof(RoutingCounts) * n_layers + sizeof(Switches) +
-                         sizeof(uint32_t) * n_layers * get_words();
+                         sizeof(uint32_t) * n_layers * (get_words() + n_experts);
     void* view = nullptr;
     host = static_cast<RoutingCounts*>(strata::core::gpu_host_alloc_mapped(bytes, &view));
     if (!host)
@@ -107,6 +110,12 @@ inline RoutingCounts get_routing_counts() {
         sum.experts += routing_detail::host[l].experts;
     }
     return sum;
+}
+
+/// Gets the rows' trips to each expert so far (layer * n_experts + expert, without the shared ones), which wrap around
+/// past 32 bits; null before init_routing_counts.  The GPU adds to them while a step runs.
+inline const volatile uint32_t* get_expert_uses() {
+    return routing_detail::host ? routing_detail::get_uses(routing_detail::host) : nullptr;
 }
 
 /// Queues the count and the record of `layer`'s picks on `stream`, `rows` rows of `k` expert ids `stride` ids apart;

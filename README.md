@@ -228,9 +228,10 @@ is a file, `<name>.json`, in the checkout's `user-data` folder; model configurat
 ## Using it
 
 - **Chat** talks to the loaded model; **Add picture** (or pasting or dropping one) sends pictures with a message.
-  **Activity** shows the speeds, each request to the APIs with the prompt exactly as the model read it, and the raw
-  contexts the engine holds. **Tuning** shows each memory (GPU, RAM, SSD) with a divider you can drag to resize the
-  engine's pool while it runs, and changes the live settings. **Connect** shows how to use the model from other apps.
+  **Activity** shows the speeds, a map of the model's experts that glow as the model uses them, each request to the APIs
+  with the prompt exactly as the model read it, and the raw contexts the engine holds. **Tuning** shows each memory
+  (GPU, RAM, SSD) with a divider you can drag to resize the engine's pool while it runs, and changes the live settings.
+  **Connect** shows how to use the model from other apps.
 - The bar above every page says what the model is doing now: how far it is in a prompt and about how long that still
   takes, or how fast it writes. It also switches models, cancels a load and stops an answer.
 - **Tools on the Chat page.** The model can use the tools of MCP servers (Model Context Protocol), for example to read

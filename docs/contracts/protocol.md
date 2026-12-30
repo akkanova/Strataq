@@ -62,7 +62,8 @@ The app refuses an engine that prints `READY`, as those older than this protocol
   "gpus":[{"id":"gpu0","to_gpu":81920,"from_gpu":4096,"experts":12}],
   "decode":{"steps":310,"rows":806,"conversations":620,"routings":425568,"experts":382900,"cpu_experts":0,
             "guesses":496,"kept":278,"guess_room":1240},
-  "prefill":{"tokens":40960,"ms":38211.5}}}
+  "prefill":{"tokens":40960,"ms":38211.5},
+  "expert_uses":{"experts":10240,"uses":[812,640,0],"vram_uses":[812,600,0]}}}
 ```
 
 (It is one line; it is broken here to fit.) `seconds` is the time since the program started. `stepMs` is how
@@ -72,8 +73,8 @@ commands that wait for the model thread. `requests` lists the unfinished ones: `
 tokens in the model, those of them that a kept conversation spared (`reused`), and the prompt's length) or `generating`.
 Within a chunk, `read` is estimated from the layers that the GPU has finished.
 
-`gpus`, `decode` and `prefill` are totals since the start, so the difference between two lines over the difference of
-their `seconds` is a rate, even when a line is late.
+`gpus`, `decode`, `prefill` and `expert_uses` are totals since the start, so the difference between two lines over the
+difference of their `seconds` is a rate, even when a line is late.
 
 - `to_gpu` and `from_gpu` are the bytes that moved from host memory to the card and back: copies, and the card's
   reads and writes of host memory in place. `experts` is how many experts were among the bytes sent. An expert sent
@@ -89,6 +90,12 @@ their `seconds` is a rate, even when a line is late.
   capped by the lookahead and the tokens it may still write.
 - `prefill.tokens` is the prompt tokens read and `prefill.ms` the time spent reading them, without the turns that the
   prompt gives to conversations that decode meanwhile.
+- `expert_uses` says which experts the decode steps used, for the Activity page's expert map. The model's `experts`
+  routed experts, in layer order, are divided evenly into cells: 576, or one for each expert if there are fewer (the
+  example shows three). `uses` counts each row's trip to an expert of the cell, as the GPU counts `routings`, and
+  `vram_uses` those to an expert that a GPU held in its memory at the end of the step. They are the router's own picks,
+  before the route prior and the expert skips change them. Prompt reads, shared experts and drafter layers are not
+  counted. It is left out for a model without experts.
 
 ## Commands
 
