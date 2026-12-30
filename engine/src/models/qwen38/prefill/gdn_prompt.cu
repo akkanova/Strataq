@@ -508,7 +508,7 @@ __global__ void history_kernel(float* __restrict__ history, const float* __restr
 
 void check(cudaError_t e, const char* what) {
     if (e == cudaSuccess) return;
-    std::fprintf(stderr, "strata prefill: %s: %s\n", what, cudaGetErrorString(e));
+    std::fprintf(stderr, "error: prefill: %s: %s\n", what, cudaGetErrorString(e));
     std::exit(1);
 }
 

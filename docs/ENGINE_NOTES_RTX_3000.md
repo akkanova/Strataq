@@ -696,20 +696,22 @@ with a lender, so it still splits its layers. Nobody has compiled or measured th
 
 The same PC and model (Q6_K, FP16 K/V, the 3080 on PCIe 4.0 x16). The 3080 reads prompts alone; the 3060 holds experts
 for the answers. The aim was Basalt-Ampere's speed (int8 K/V by its memory use). Tokens per second until the first token
-of the answer: English text, each prompt a new conversation, two starts of three prompts per size. "Before" is the
-engine at 3291682f0. Basalt's numbers are one prompt each, from its server's log, and count its own time:
+of the answer: English text, each prompt a new conversation, two starts (now: three) of three prompts per size. "Before" is the
+engine at 3291682f0, "first round" the one at 33f96a259, whose changes this section lists first;
+[the second round](#second-round-one-chunk-and-kernels-for-it) follows. Basalt's numbers are one prompt each, from its
+server's log, of another text, and count its own time:
 
-| Prompt (tokens) | Before | Now | 3080 alone, before | 3080 alone, now (one start) | Basalt-Ampere |
+| Prompt (tokens) | Before | First round | Now | 3080 alone, now (one start) | Basalt-Ampere |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1,670-2,080 | 648-1,107 | 1,508-2,129 | 670-1,097 | 1,534-2,098 | 1,254 (1,601 tokens) |
-| 6,850-7,110 | 2,075-2,221 | 3,952-4,538 | 2,149-2,198 | 3,945-4,459 | 5,374 (6,375) |
-| 12,950-13,500 | 2,395-2,458 | 4,415-4,520 | 2,396-2,445 | 4,361-4,475 | 6,145 (12,661) |
+| 1,670-2,080 | 648-1,107 | 1,508-2,129 | 1,227-2,201 | 1,535-2,143 | 1,254 (1,601 tokens) |
+| 6,850-7,110 | 2,075-2,221 | 3,952-4,538 | 4,827-5,769 | 4,700-5,496 | 5,374 (6,375) |
+| 12,950-13,500 | 2,395-2,458 | 4,415-4,520 | 4,535-6,516 | 5,574-6,222 | 6,145 (12,661) |
 
-So short prompts are read faster than Basalt reads them, long ones at about 72 to 84% of its speed. Answers are written
-as fast as before (two starts of two rounds each: 176 and 181 tok/s for the conversation, 488 and 493 for the list, 150
-and 149 for the essay).
+The first prompt of each size after a start is the slowest: its n-gram rows still come from the SSD. The later ones are
+read at 5,466-5,769 and 6,298-6,516 tok/s, a little faster than Basalt reads them. Answers are written as fast as before (two
+starts of two rounds each: 163-191 tok/s for the conversation, 492-497 for the list, 142-154 for the essay).
 
-An 8,192-token chunk took 2.3 s of the GPU before and takes 1.5 now. What changed:
+**The first round.** An 8,192-token chunk took 2.3 s of the GPU before and took 1.5 after it. What changed:
 
 - **Prompt attention** took 36% of a chunk. Its kernel for FP16 K/V, the default, read the selected cells again for
   every token. But neighbouring tokens select mostly the same cells. So eight of them now read the union of their cells
@@ -766,16 +768,67 @@ probabilities agree as well as those of two whole reads.
 
 **Faster, but not the default:**
 
-- `STRATA_GDN_TC=1` (tensor cores for the recurrence): 67 ms less a chunk, about 3% of a long read. It rounds the
-  recurrent state's operands to FP16, and long texts were not checked with it.
-- `--prefill-chunk 16384` with `STRATA_PF_GROUP_SCRATCH=1` reads 13,000 tokens in one chunk: 4,650-4,725 tok/s against
-  4,161-4,278 of the same build. It borrows 3.4 instead of 2.6 GiB from the experts, which the answer then waits for;
-  how much that slows the answer was not measured.
+- `STRATA_GDN_TC=1` and `--prefill-chunk 16384`: the second round has better forms of both.
 
-**What is left.** Of an 8,192-token chunk, the experts take a third, the recurrent layers a fifth and the
-hyper-connections a fifth. The 3060 still computes no experts for prompts: `PagedModelFacts::lends_for_prompts` is off
-for Qwen4, and short prompts still wait about 170 ms for copies. Only the RTX 3080 was measured, so what Qwen3.8 gains
-or loses is unknown. AMD builds keep the old paths, but nobody has compiled them.
+### Second round: one chunk, and kernels for it
+
+Basalt's log answered the open question first: for its prompts of 6,375 and 12,661 tokens the RTX 3080 read every layer
+and computed every expert ("prompt split: off", and its RTX 3060 helps only in chunks of up to 2,559 tokens). It read each
+prompt in one chunk. The rest was its kernels. Milliseconds of the 3080 for one chunk of 12,950 tokens
+(`STRATA_PREFILL_TIMING=1`):
+
+| | Before | Now | What changed |
+| --- | ---: | ---: | --- |
+| Recurrence, with its convolution and norm | 308 | 92 | `gdn_prompt.cu`, from Basalt-Ampere |
+| Hyper-connections: write | 206 | 94 | `narrow_residual.cu`, from Basalt-Ampere |
+| Hyper-connections: read | 266 | 191 | the same |
+| Experts, with grouping, copying and adding up | 790 | 560 | `moe_f16_tiles.cu` |
+| Everything else (dense products, attention, routing) | 770 | 788 | - |
+| The whole chunk | 2,340 | 1,725 | |
+
+- **One chunk for up to 16,384 tokens** (`get_prompt_ceiling`). Each chunk copies the missing experts to the 3080 again.
+  The larger buffers borrow more of the experts' memory, so the answer starts slower, but only by 0.07 s: with the
+  kernels of that moment, reading 12,630 to 12,950 tokens and writing 300 took 4.40 s in one chunk and 4.67 in two (two
+  starts of three prompts). With everything below it takes 4.23 s, and took 5.07 before this round (one start).
+- **The recurrence** takes 16 tokens a step on the tensor cores, in one kernel with the convolution. It reads q, k and
+  the state in FP16; Basalt has BF16, 8 times as coarse. The largest error against FP64 is 9e-4 of the largest value,
+  at 2,000 and at 8,192 tokens (`gdn_harness`, path `fused`); the FP32 kernels have 2e-4. `STRATA_GDN_FUSED=0` turns it off.
+- **The residual between the layers is BF16**, the type the model was published in, instead of FP32. Memory bandwidth
+  limits its reads and writes, and this halves the bytes. `STRATA_PF_NARROW_RESIDUAL=0` turns it off.
+- **The experts** no longer take MMQ from 1,024 tokens on. A block of threads multiplies 256 rows of weights by up to 128
+  tokens of an expert, in FP16, reads the expert where it lies, and applies the SwiGLU before it writes anything. A layer
+  of 12,950 tokens takes 11.0 ms (Q6_K) and 10.6 (Q8_0); MMQ took 17 with its copying and rounding. Basalt's kernel for
+  Q8_0 experts took 11.9 there; its Q6_K experts take MMQ. `STRATA_PF_TILES=0` goes back to MMQ.
+- **Smaller buffers**, as those kernels need less than MMQ: 2.8 GiB borrowed for 13,000 tokens instead of 3.4, 1.7 for
+  7,000 instead of 2.0.
+
+These are on by default only for Qwen4-35B-A3B on compute capability 8.6, the only case that was measured.
+
+**What it does to the answers.** Eight real texts were cut off after 1,100 to 12,600 tokens, and the engine scored how
+each really goes on ("continue", 200 tokens) and a passage it had to repeat ("copy", 150). Lower is better:
+
+| Mean negative log probability | Continue | Copy |
+| --- | ---: | ---: |
+| The release before all of this, two starts | 1.885, 1.884 | 0.023, 0.023 |
+| After the first round, two starts | 1.882, 1.881 | 0.025, 0.024 |
+| Now, four starts | 1.881-1.885 | 0.024 |
+
+The differences are as large as those between two starts.
+
+**What did not help or explains little:**
+
+- **`--kv int8`**, which Basalt ran with, makes prompt attention 147 instead of 187 ms a chunk: 0 to 2% of the speed. The
+  default stays FP16.
+- **Int8 tensor cores for the dense Q8_0 products.** Basalt's kernel took 2.2 ms for 2048 -> 4096 at 12,800 tokens, as
+  long as the FP16 product here (2.3).
+- **The first form of the expert kernel**, 128 rows of weights a block, took 13 ms a layer. A test for short tiles between
+  the products cost a third of the speed of the present one; it is now made once a step.
+- **Smaller launches for the experts** (`STRATA_PF_BATCH=64`, 32): no difference.
+
+**What is left.** At 7,000 tokens, copying experts over PCIe keeps the link busy for about 800 of 1,030 ms, so faster
+kernels gain little there. Of a 13,000-token chunk, the experts and the dense products take a quarter each. Outside the GPU,
+a new conversation first pauses the last one: about 220 ms for 13,000 tokens on the way to the SSD, of which 60 ms copy
+the restore points and 155 the pages (one thread, through a pageable buffer). Nobody has compiled the AMD builds.
 
 ## Dense products on tensor cores (29 December 2026)
 
