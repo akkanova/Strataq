@@ -197,7 +197,8 @@ bool Prefill::Impl::write_read_narrow(uint16_t* rows, const float* bo, const cor
         err = "prefill: the inject rows of a layer are not BF16 (STRATA_PF_NARROW_RESIDUAL=0 reads them)";
         return false;
     }
-    gr_write_read_narrow(rows, bo, inj, (const float*) norm->data, (const uint16_t*) inject->data, EPS, grs, xn16, T, cs);
+    gr_write_read_narrow(rows, bo, inj, (const float*) norm->data, (const uint16_t*) inject->data, EPS, grs, xn16, T,
+                         cs);
     return true;
 }
 
@@ -278,7 +279,8 @@ bool Prefill::Impl::run_hc_read(const core::LayerView& v, int64_t layer, int hal
         return false;
     }
     if (!upmixed && (size_t) (T * D) > m.gated_room) {
-        err = "prefill: no room for " + v.name(su.c_str()) + "'s output, which gr_upmix keeps in registers (STRATA_PF_TILES=0)";
+        err = "prefill: no room for " + v.name(su.c_str()) +
+              "'s output, which gr_upmix keeps in registers (STRATA_PF_TILES=0)";
         return false;
     }
     if (!upmixed && !bf16_proj(m.gemm, wu, m.lo16, m.gated, T, su, err, 0, m.lo16_lo, 0, cs))

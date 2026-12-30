@@ -170,16 +170,16 @@ double get_worst(const std::vector<float>& a, const std::vector<float>& b) {   /
     return diff / value;
 }
 
-// The narrow residual (BF16 rows) against the FP32 kernels run over the same rows widened: a write with the next read's
-// norm and inject product, the up projection with the mix, and the last write.
+// The narrow residual (BF16 rows) against the FP32 kernels run over the same rows widened: a write with the next
+// read's norm and inject product, the up projection with the mix, and the last write.
 int check_narrow(strata::prefill::Gemm& gm, cudaStream_t st, int64_t T, uint32_t seed) {
     namespace sp = strata::prefill;
     Inputs in(T, seed);
     Outputs want(T), got(T);
     const size_t n = (size_t) T * D;
     uint16_t *rows = dalloc<uint16_t>(n), *xn = dalloc<uint16_t>(n), *want_xn = dalloc<uint16_t>(n);
-    float *inj = dalloc<float>((size_t) T * HC), *want_inj = dalloc<float>((size_t) T * HC), *rs = dalloc<float>((size_t) T * HC);
-    float *wide = dalloc<float>(n), *want_rs = dalloc<float>((size_t) T * HC);
+    float *inj = dalloc<float>((size_t) T * HC), *want_inj = dalloc<float>((size_t) T * HC);
+    float *rs = dalloc<float>((size_t) T * HC), *want_rs = dalloc<float>((size_t) T * HC), *wide = dalloc<float>(n);
     const float *bo = in.d_R, *first_inj = in.d_rs;           // any FP32 rows and logits do
     const uint16_t* w_inj = in.d_wu;                          // [HC][D] of its BF16 values
     const auto take_rounded = [&](float* to) {                // the residual as the narrow path holds it, in FP32
@@ -187,7 +187,7 @@ int check_narrow(strata::prefill::Gemm& gm, cudaStream_t st, int64_t T, uint32_t
         for (float& x : v) x = from_bf16(to_bf16(x));
         cudaMemcpy(to, v.data(), n * sizeof(float), cudaMemcpyHostToDevice);
     };
-    sp::gr_narrow(in.d_R + 0, rows, T, st);
+    sp::gr_narrow(in.d_R, rows, T, st);
     cudaMemcpy(wide, in.d_R, n * sizeof(float), cudaMemcpyDeviceToDevice);
     cudaMemcpy(inj, first_inj, (size_t) T * HC * 4, cudaMemcpyDeviceToDevice);
     take_rounded(wide);
@@ -218,9 +218,9 @@ int check_narrow(strata::prefill::Gemm& gm, cudaStream_t st, int64_t T, uint32_t
     cudaStreamSynchronize(st);
     const double write = get_worst(download(wide, n), download(last, n));
     const bool bad = rows_differ != 0 || images_apart != 0 || norm > 1e-6 || inject > 1e-2 || !same_mix || write > 1e-6;
-    std::printf("%s T=%-6lld narrow residual: %zu rows' values and %zu images differ, row scales %.1e, inject product %.1e, "
-                "mix %s, last write %.1e\n", bad ? "FAIL" : "ok  ", (long long) T, rows_differ, images_apart, norm, inject,
-                same_mix ? "bitwise" : "DIFFERS", write);
+    std::printf("%s T=%-6lld narrow residual: %zu rows' values and %zu images differ, row scales %.1e, inject product "
+                "%.1e, mix %s, last write %.1e\n", bad ? "FAIL" : "ok  ", (long long) T, rows_differ, images_apart,
+                norm, inject, same_mix ? "bitwise" : "DIFFERS", write);
     for (void* p : {(void*) rows, (void*) xn, (void*) want_xn, (void*) inj, (void*) want_inj, (void*) rs, (void*) wide,
                     (void*) want_rs, (void*) last})
         cudaFree(p);

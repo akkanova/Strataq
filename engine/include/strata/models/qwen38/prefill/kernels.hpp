@@ -32,8 +32,8 @@ template <class Residual>
 bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const Residual* R, const float* rs, const float* w_norm,
               float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream);
 
-/// Tells whether a prompt kernel should run that was measured only for Qwen4-35B-A3B on compute capability 8.6: there by
-/// default, and with `asked` (a setting's 1 or 0; -1: not set) on any card from 8.0 on, or never.
+/// Tells whether a prompt kernel should run that was measured only for Qwen4-35B-A3B on compute capability 8.6: there
+/// by default, and with `asked` (a setting's 1 or 0; -1: not set) on any card from 8.0 on, or never.
 bool runs_here_as_measured(int asked);
 
 /// The narrow residual: the prompt chunk's rows R as BF16 rows [T][HC][N] instead of FP32.
@@ -82,8 +82,8 @@ void gdn_recurrence(float* state, const float* h, const float* gate, const float
 void gdn_recurrence_variant(int variant, float* state, const float* h, const float* gate, const float* beta,
                             const float* z, const float* gamma, float eps, core::GdnOutGate out_gate, float* y,
                             uint16_t* y16, int64_t T, void* stream, int64_t ld16 = 0);
-/// gdn_conv + gdn_recurrence in one, on the matrix or tensor cores, with `hbuf` (the FP32 h buffer of gdn_conv, T x C) as
-/// scratch.  Returns false, having launched nothing, when it does not apply: the caller then calls the two.
+/// gdn_conv + gdn_recurrence in one, on the matrix or tensor cores, with `hbuf` (the FP32 h buffer of gdn_conv, T x C)
+/// as scratch. Returns false, having launched nothing, when it does not apply: the caller then calls the two.
 ///   HIP: gfx12 with STRATA_GDN_CHUNKED=1 (STRATA_GDN_FUSE=0 off), but for short prompts and unaligned strides.
 ///   CUDA (gdn_prompt.cu): compute capability 8.6 with 32 value heads (Qwen4-35B-A3B) from 128 tokens on; any 8.0 and
 ///   later with STRATA_GDN_FUSED=1; never with 0.

@@ -1,6 +1,6 @@
-// src/common/kernels/prefill/moe_f16_tiles_test.cpp - the prompt experts in FP16 tiles (moe_f16_tiles.hpp) against the same
-// arithmetic in FP64 on the CPU, for each pair of formats, with random weights and activations and experts of no to
-// hundreds of rows.  `--bench [tokens]` then times a layer of 256 experts and 8 uses a token.  Exit 77: no card that
+// src/common/kernels/prefill/moe_f16_tiles_test.cpp - the prompt experts in FP16 tiles (moe_f16_tiles.hpp) against the
+// same arithmetic in FP64 on the CPU, for each pair of formats, with random weights and activations and experts of no
+// to hundreds of rows. `--bench [tokens]` then times a layer of 256 experts and 8 uses a token. Exit 77: no card that
 // runs them.
 #include "strata/common/kernels/prefill/moe_f16_tiles.hpp"
 
@@ -118,8 +118,8 @@ struct Run {
         out = upload(std::vector<uint16_t>((size_t) rows * N, 0x7e00));   // (NaN)
     }
     ~Run() {
-        for (void* p : {(void*) x, (void*) ids, (void*) slot, (void*) src, (void*) tables, (void*) activations, (void*) h,
-                        (void*) out})
+        for (void* p : {(void*) x, (void*) ids, (void*) slot, (void*) src, (void*) tables, (void*) activations,
+                        (void*) h, (void*) out})
             cudaFree(p);
     }
     void go(const Layer& layer) {
@@ -181,7 +181,8 @@ bool check(int gu, int d) {
         std::vector<double> h((size_t) FF);
         for (int f = 0; f < FF; ++f) {
             const double g = multiply(0, f * layer.format.gu_row, gu, N, from);
-            h[(size_t) f] = g / (1 + std::exp(-g)) * multiply(layer.format.up_off, f * layer.format.gu_row, gu, N, from);
+            const double u = multiply(layer.format.up_off, f * layer.format.gu_row, gu, N, from);
+            h[(size_t) f] = g / (1 + std::exp(-g)) * u;
         }
         double row_worst = 0, largest = 0;
         for (int c = 0; c < N; c += 5) {
@@ -210,11 +211,12 @@ void bench(int gu, int d, int tokens) {
     std::shuffle(weights.begin(), weights.end(), rng);
     std::discrete_distribution<int> choose(weights.begin(), weights.end());
     std::vector<int32_t> picks((size_t) tokens * USES);
-    for (size_t i = 0; i < picks.size(); ++i)
+    for (size_t i = 0; i < picks.size(); ++i) {   // (a token uses an expert once)
+        const auto own = picks.begin() + (std::ptrdiff_t) (i / USES * USES), here = picks.begin() + (std::ptrdiff_t) i;
         do
-            picks[i] = choose(rng);
-        while (std::find(picks.begin() + (std::ptrdiff_t) (i / USES * USES), picks.begin() + (std::ptrdiff_t) i, picks[i]) !=
-               picks.begin() + (std::ptrdiff_t) i);
+            *here = choose(rng);
+        while (std::find(own, here, *here) != here);
+    }
     Run run(std::vector<float>((size_t) tokens * N, 0.5f), picks, USES, EXPERTS);
     cudaEvent_t from, to;
     cudaEventCreate(&from);
@@ -228,8 +230,8 @@ void bench(int gu, int d, int tokens) {
         cudaEventElapsedTime(&times.emplace_back(), from, to);
     }
     std::sort(times.begin(), times.end());
-    std::printf("%s / %s, %d tokens: %.2f ms a layer\n", gu == Q6_K ? "Q6_K" : "Q8_0", d == Q6_K ? "Q6_K" : "Q8_0", tokens,
-                times[times.size() / 2]);
+    std::printf("%s / %s, %d tokens: %.2f ms a layer\n", gu == Q6_K ? "Q6_K" : "Q8_0", d == Q6_K ? "Q6_K" : "Q8_0",
+                tokens, times[times.size() / 2]);
 }
 
 }  // namespace

@@ -472,8 +472,8 @@ uint64_t hc_set_bytes(const ModelSizes& z, size_t T, bool f16_io) {
 // lets a bigger chunk or ring fit in the slots the prompt path borrows.  A last chunk below stream_all_min() still runs
 // MMQ in the same buffers, so each keeps MMQ's size for stream_all_min() - 1 tokens.  `src`: the layout streams experts
 // (Prefill::init got an ExpertSource; without one no chunk takes the streamed walk, so no chunk is fused).
-// The tiles (STRATA_PF_TILES) likewise: scaled FP16 inputs per token in Xq, their tables in H, their FP16 H in GU and FP16
-// results in Dm.
+// The tiles (STRATA_PF_TILES) likewise: scaled FP16 inputs per token in Xq, their tables in H, their FP16 H in GU and
+// FP16 results in Dm.
 bool has_only_tiles() {
     if (!pf_tiles() || core::peer_portable()) return false;
     const auto& lay = strata::kernels::cpu::expert_layout();
@@ -490,14 +490,18 @@ MoeBufs moe_bufs(const ModelSizes& z, size_t T, int64_t n_expert, MoeLayout layo
     const int kFF = z.kFF, kFF2 = z.kFF2;
     const auto get_mmq_bufs = [&](size_t t) -> MoeBufs {
         const size_t rows = t * K;
-        // with STRATA_PF_GROUP_SCRATCH GU, H and Hq hold one group's rows (Xq keeps every row: gate/up reads the layer's)
-        const size_t gc = pf_group_scratch() && layout == MoeLayout::Mmq ? (size_t) group_cap_rows(z, t, n_expert) : rows;
+        // with STRATA_PF_GROUP_SCRATCH GU, H and Hq hold one group's rows (Xq keeps every row: gate/up reads the
+        // layer's)
+        const bool by_group = pf_group_scratch() && layout == MoeLayout::Mmq;
+        const size_t gc = by_group ? (size_t) group_cap_rows(z, t, n_expert) : rows;
         return {gc * kFF2, gc * kFF, mmq::q8_bytes((int64_t) rows, N), mmq::q8_bytes((int64_t) gc, kFF), rows * N};
     };
     if (layout == MoeLayout::Mmq) return get_mmq_bufs(T);
     MoeBufs b = get_mmq_bufs((size_t) std::min<int64_t>((int64_t) T, stream_all_min() - 1));   // MMQ's last small chunk
     const int64_t rows = (int64_t) (T * K);
-    const auto grow = [](size_t& room, size_t bytes, size_t element) { room = std::max(room, (bytes + element - 1) / element); };
+    const auto grow = [](size_t& room, size_t bytes, size_t element) {
+        room = std::max(room, (bytes + element - 1) / element);
+    };
     if (layout == MoeLayout::Fused) {
         grow(b.gu, fused::group_bytes(rows, (int) n_expert), sizeof(float));
         grow(b.h, fused::act_bytes(rows, kFF), sizeof(float));
@@ -511,11 +515,11 @@ MoeBufs moe_bufs(const ModelSizes& z, size_t T, int64_t n_expert, MoeLayout layo
     }
     return b;
 }
-/// Gets the floats of the up projection's output `gated`.  In a layout of tiles gr_upmix keeps it in registers for 33 tokens
-/// and more, and the BF16 residual takes its place (run_hc_read refuses what would not fit).
+/// Gets the floats of the up projection's output `gated`. In a layout of tiles gr_upmix keeps it in registers for 33
+/// tokens and more, and the BF16 residual takes its place (run_hc_read refuses what would not fit).
 size_t get_gated_floats(const ModelSizes& z, size_t T, MoeLayout layout, bool f16_io) {
-    const bool unused = layout == MoeLayout::Tiles && narrow_residual() && hc_upmix() && !gr_unfused() && !bf16x2(f16_io) &&
-                        pf_switch_min_t() <= 64;
+    const bool unused = layout == MoeLayout::Tiles && narrow_residual() && hc_upmix() && !gr_unfused() &&
+                        !bf16x2(f16_io) && pf_switch_min_t() <= 64;
     return unused ? std::max(T * z.D / 2, std::min<size_t>(T, 64) * z.D) : T * z.D;
 }
 uint64_t moe_set_bytes(const ModelSizes& z, size_t T, int64_t n_expert, MoeLayout layout) {
@@ -888,7 +892,8 @@ bool Prefill::carve(size_t T, void* alloc) {
         Alloc a;
         a.base = base; a.cap = region; a.owned = &m.owned;
         m.qkv = a.take<float>(T * C, ok); m.z = a.take<float>(T * ZV, ok); m.ab = a.take<float>(T * 2 * HV, ok);
-        m.gate = a.take<float>(T * HV, ok); m.beta = a.take<float>(T * HV, ok); m.hbuf = a.take<float>(get_gdn_scratch_floats((int64_t) T), ok);
+        m.gate = a.take<float>(T * HV, ok); m.beta = a.take<float>(T * HV, ok);
+        m.hbuf = a.take<float>(get_gdn_scratch_floats((int64_t) T), ok);
         m.y = a.take<float>(T * ZV, ok); m.y_h = a.take<uint16_t>(T * (ZV + (pf_pad() ? ZV_PAD : 0)), ok);
         Alloc b;
         b.base = base; b.cap = region; b.owned = &m.owned;

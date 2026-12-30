@@ -1,5 +1,5 @@
-// src/models/qwen38/prefill/gdn_prompt.cu - a prompt chunk's convolution, gated delta rule and output norm on the tensor
-// cores, 16 tokens at a time (CUDA, sm_80 and later; gdn_conv_recurrence_fused in prefill/kernels.hpp).
+// src/models/qwen38/prefill/gdn_prompt.cu - a prompt chunk's convolution, gated delta rule and output norm on the
+// tensor cores, 16 tokens at a time (CUDA, sm_80 and later; gdn_conv_recurrence_fused in prefill/kernels.hpp).
 //
 // Per 16 tokens and key head, prepare_kernel convolves q and k and normalizes them. For each value head it solves the
 // recurrence inside the 16 tokens: with G_i = sum_{t<=i} gate_t and L_ij = beta_i exp(G_i - G_j) k_i.k_j (j < i),
@@ -10,9 +10,9 @@
 // Rounding: q, k, and what a product reads of S and Delta, are FP16 (S and Delta scaled by a power of two, so that the
 // largest value of a warp's part uses the top of the range); the solve and M take TF32; every sum is FP32.
 //
-// Adapted from Basalt-Ampere's gdn_prompt.cu (MIT, third_party/basalt-ampere/NOTICE.md), which adapted Infernix's chunked
-// form and ninfer's pipeline (Apache-2.0, third_party/ninfer/NOTICE.md). Changed: FP16 operands instead of BF16, inputs
-// and the output before the norm in FP32, and Strataq's shapes.
+// Adapted from Basalt-Ampere's gdn_prompt.cu (MIT, third_party/basalt-ampere/NOTICE.md), which adapted Infernix's
+// chunked form and ninfer's pipeline (Apache-2.0, third_party/ninfer/NOTICE.md). Changed: FP16 operands instead of
+// BF16, inputs and the output before the norm in FP32, and Strataq's shapes.
 #include "strata/base/settings.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/models/common/kernels/gdn_out_gate.cuh"
@@ -98,7 +98,8 @@ __device__ __forceinline__ void multiply_tf32(float (&c)[4], uint4 a, float b0, 
                  : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(__float_as_uint(b0)), "r"(__float_as_uint(b1)));
 }
 __device__ __forceinline__ void copy_ahead(void* to, const void* from, int bytes) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(get_shared_address(to)), "l"(from), "r"(bytes));
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+                 ::"r"(get_shared_address(to)), "l"(from), "r"(bytes));
 }
 __device__ __forceinline__ unsigned transpose_8x8(unsigned pair) {
     unsigned v;
@@ -152,7 +153,8 @@ __global__ void __launch_bounds__(256, 2) prepare_kernel(const float* __restrict
     const int start = step * STEP, length = min(STEP, T - start);
     {   // the convolution, sliding down the step's rows; then each row's norm over the head
         const int col = tid % S, channel = (tid < S ? 0 : HK * S) + head * S + col;
-        const float w[4] = {conv_w[channel * 4], conv_w[channel * 4 + 1], conv_w[channel * 4 + 2], conv_w[channel * 4 + 3]};
+        const float* const taps = conv_w + channel * 4;
+        const float w[4] = {taps[0], taps[1], taps[2], taps[3]};
         const auto input = [&](int t) { return t >= 0 ? qkv[(int64_t) t * C + channel] : history[channel * 3 + t + 3]; };
         float x0 = input(start - 3), x1 = input(start - 2), x2 = input(start - 1), v[STEP];
 #pragma unroll
@@ -243,11 +245,15 @@ __global__ void __launch_bounds__(256, 2) prepare_kernel(const float* __restrict
             reinterpret_cast<const uint4*>(&sm.control[e / WORDS])[e % WORDS];
 #pragma unroll
     for (int e = tid; e < (int) (sizeof(Keys) / 16); e += 256)
-        reinterpret_cast<uint4*>(keys_out + (int64_t) head * steps + step)[e] = reinterpret_cast<const uint4*>(&sm.keys)[e];
+        reinterpret_cast<uint4*>(keys_out + (int64_t) head * steps + step)[e] =
+            reinterpret_cast<const uint4*>(&sm.keys)[e];
 }
 
-/// The values' inputs of a step lie [token][column], so that a warp's reads of 8 rows by 8 columns spread over the banks.
-template <int COLS> __device__ __forceinline__ int value_index(int row, int col) { return row * COLS + (col ^ (row % 4 * 8)); }
+/// The values' inputs of a step lie [token][column], so that a warp's reads of 8 rows by 8 columns spread over the
+/// banks.
+template <int COLS> __device__ __forceinline__ int value_index(int row, int col) {
+    return row * COLS + (col ^ (row % 4 * 8));
+}
 
 template <int COLS> struct alignas(256) Stage {
     Keys keys;
@@ -267,7 +273,8 @@ __device__ __forceinline__ Scale get_scale(float largest) {
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) largest = fmaxf(largest, __shfl_xor_sync(0xffffffffu, largest, o));
     const int exponent = min(max((int) (__float_as_uint(largest) >> 23), 64), 220);
-    return {__uint_as_float((unsigned) (2 * 127 + 14 - exponent) << 23), __uint_as_float((unsigned) (exponent - 14) << 23)};
+    return {__uint_as_float((unsigned) (2 * 127 + 14 - exponent) << 23),
+            __uint_as_float((unsigned) (exponent - 14) << 23)};
 }
 
 /// sum += m x, both 16 rows: `m` by fragment_index, x [16 x 8] in an accumulator's layout.
@@ -334,7 +341,8 @@ __device__ __forceinline__ void scan_steps(ScanShared<COLS>& sm, float* __restri
         w[1][k] = conv_w[(channel + 1) * 4 + k];
     }
     // the convolution's inputs before a step are the last step's rows 13 to 15, which lanes g = 5 to 7 keep
-    float2 last = g >= 5 ? make_float2(history[channel * 3 + g - 5], history[(channel + 1) * 3 + g - 5]) : make_float2(0, 0);
+    const float* const old = history + channel * 3 + g - 5;
+    float2 last = g >= 5 ? make_float2(old[0], old[3]) : make_float2(0.0f, 0.0f);
     const float root = rsqrtf((float) S);
     for (int step = 0; step < steps; ++step) {
         const int slot = step % STAGES;
@@ -365,7 +373,9 @@ __device__ __forceinline__ void scan_steps(ScanShared<COLS>& sm, float* __restri
             multiply_halves(from_k, k, b0, b1);
             multiply_halves(out, q, b0, b1);
         }
-        const auto read = [&](int row) { return *reinterpret_cast<const float2*>(stage.value + value_index<COLS>(row, col)); };
+        const auto read = [&](int row) {
+            return *reinterpret_cast<const float2*>(stage.value + value_index<COLS>(row, col));
+        };
 #pragma unroll
         for (int k = 0; k < 4; ++k) {
             if (g - 3 + k >= 0) x[k] = read(g - 3 + k);
@@ -378,8 +388,10 @@ __device__ __forceinline__ void scan_steps(ScanShared<COLS>& sm, float* __restri
             const bool live = step * STEP + g + 8 * half < T;
             const float2* v = x + 4 * half;
             const float scale = c.decay[g + 8 * half] * of_state.down;
-            r[2 * half] = (live ? convolve(v[0].x, v[1].x, v[2].x, v[3].x, w[0]) : 0.0f) - scale * from_k[2 * half];
-            r[2 * half + 1] = (live ? convolve(v[0].y, v[1].y, v[2].y, v[3].y, w[1]) : 0.0f) - scale * from_k[2 * half + 1];
+            const float v0 = live ? convolve(v[0].x, v[1].x, v[2].x, v[3].x, w[0]) : 0.0f;
+            const float v1 = live ? convolve(v[0].y, v[1].y, v[2].y, v[3].y, w[1]) : 0.0f;
+            r[2 * half] = v0 - scale * from_k[2 * half];
+            r[2 * half + 1] = v1 - scale * from_k[2 * half + 1];
             out[2 * half] *= scale;
             out[2 * half + 1] *= scale;
         }
@@ -401,7 +413,8 @@ __device__ __forceinline__ void scan_steps(ScanShared<COLS>& sm, float* __restri
 #pragma unroll
         for (int m = 0; m < TILES; ++m) {
             unsigned k[4];
-            load_x4_transposed(k, stage.keys.k + vector_index((lane & 7) + (lane >> 4) * 8, m * 16 + ((lane >> 3) & 1) * 8));
+            const int at = vector_index((lane & 7) + (lane >> 4) * 8, m * 16 + ((lane >> 3) & 1) * 8);
+            load_x4_transposed(k, stage.keys.k + at);
 #pragma unroll
             for (int e = 0; e < 4; ++e) s[m][e] *= before;
             multiply_halves(s[m], k, d0, d1);
@@ -529,7 +542,8 @@ size_t get_gdn_scratch_floats(int64_t T) {
         const size_t convolved = (size_t) (T * Sizes<Shape>::C);
         if (T < SMALLEST || !is_wanted_here())
             return convolved;
-        return std::min(convolved, std::max(get_packet_bytes<Shape>(T) / sizeof(float), (size_t) (SMALLEST * Sizes<Shape>::C)));
+        const size_t few_convolved = (size_t) (SMALLEST * Sizes<Shape>::C);
+        return std::min(convolved, std::max(get_packet_bytes<Shape>(T) / sizeof(float), few_convolved));
     });
 }
 

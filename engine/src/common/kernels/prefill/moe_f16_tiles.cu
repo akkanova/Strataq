@@ -1,14 +1,15 @@
 // src/common/kernels/prefill/moe_f16_tiles.cu - see include/strata/common/kernels/prefill/moe_f16_tiles.hpp.
 //
-// The blocks of threads take tiles from a counter: 128 rows of weights by up to 128 rows of one expert.  A warp takes 16
-// rows of weights and all of the expert's, so it decodes a weight once for 16 matrix products.  The weights' own bytes and
-// the activations come into shared memory a step of K ahead (cp.async).
+// The blocks of threads take tiles from a counter: 256 rows of weights by up to 128 rows of one expert. A warp takes
+// 32 rows of weights and all of the expert's, so it decodes a weight once for 16 matrix products. The weights' own
+// bytes and the activations come into shared memory a step of K ahead (cp.async); of Q6_K's large blocks only one
+// fits.
 //
 // Why FP16 and not the int8 tensor cores, which are twice as fast on paper: these formats have a scale per 16 or 32
 // weights, so each int8 product must become FP32 and be scaled after 16 or 32 values, and that work limits it.
 //
-// For gate and up, the 16 rows are 8 gate rows and the 8 up rows of the same features, so a lane holds both factors of
-// a SwiGLU value.
+// For gate and up, 8 gate rows and the 8 up rows of the same features take turns, so a lane holds both factors of a
+// SwiGLU value.
 #include "strata/common/kernels/prefill/moe_f16_tiles.hpp"
 
 #include "strata/base/gpu/emulate.hpp"
@@ -32,8 +33,8 @@ constexpr int WARP_WEIGHTS = 32;
 constexpr int STEP = 64;             // values of K whose activations are copied at once
 constexpr int FEATURES = TILE_WEIGHTS / 2;
 constexpr float TOP = 16384.0f;      // scaled activations are below this
-constexpr float WEIGHT_UNIT = 256.0f;   // decoded weights are this many times too large, away from FP16's smallest numbers
-constexpr float H_UNIT = 1.0f / 16;     // and the SwiGLU's results so much too small, away from its largest
+constexpr float WEIGHT_UNIT = 256.0f;   // decoded weights are this much too large, away from FP16's smallest numbers
+constexpr float H_UNIT = 1.0f / 16;     // and the SwiGLU's results this much too small, away from its largest
 static_assert(FEATURES % STEP == 0 && TILE_ROWS % fused::kTileRows == 0);
 
 /// A weight format: BLOCK successive values of a row are in BYTES bytes, copied at once, to one of BUFFERS places.
@@ -56,7 +57,7 @@ template <int TYPE> struct Shared {
     int source[TILE_ROWS];       // each row's place in the activations
     int item;
 };
-static_assert(sizeof(Shared<Q6_K>) <= 101376 && sizeof(Shared<Q8_0>) <= 101376, "more than a processor's shared memory");
+static_assert(sizeof(Shared<Q6_K>) <= 101376 && sizeof(Shared<Q8_0>) <= 101376, "more than a block's shared memory");
 
 /// fused::group's tables (moe_fused.cu), then a counter for each of the two products.
 struct Tables {
@@ -102,7 +103,8 @@ __global__ void scale_kernel(const float* __restrict__ x, int64_t rows, uint16_t
     const float power = get_power(most);
 #pragma unroll
     for (int i = 0; i < COLS / 32; ++i)
-        to[row * COLS + 32 * i + (lane & 16) + get_place(lane & 15)] = __half_as_ushort(__float2half_rn(v[i] * (1.0f / power)));
+        to[row * COLS + 32 * i + (lane & 16) + get_place(lane & 15)] =
+            __half_as_ushort(__float2half_rn(v[i] * (1.0f / power)));
     if (lane == 0) scales[row] = power;
 }
 
@@ -179,8 +181,8 @@ __device__ __forceinline__ void decode_four(const Bytes& b, int i, int at, __hal
     second = as_bits(__hmul2(__hsub2(as_half2(__byte_perm(codes, 0x64646464u, 0x4342)), z), scale));
 }
 
-/// GATE_UP: gate and up rows of format TYPE by the rows' activations and the SwiGLU, to `h`.  Else: down rows by `h`, to
-/// `out`.
+/// GATE_UP: gate and up rows of format TYPE by the rows' activations `x`, and the SwiGLU, to `out`. Else: down rows by
+/// those results (`x`), to `out`.
 template <int TYPE, bool GATE_UP>
 __global__ void __launch_bounds__(THREADS, 1)
 tile_kernel(const fused::Batch b, const Tables tables, size_t weights_at, size_t up_off, size_t row_bytes,
@@ -190,12 +192,12 @@ tile_kernel(const fused::Batch b, const Tables tables, size_t weights_at, size_t
     using S = Shared<TYPE>;
     constexpr int K = GATE_UP ? WIDTH : INNER, TILES_WIDE = (GATE_UP ? 2 * INNER : WIDTH) / TILE_WEIGHTS;
     constexpr int STEPS = K / STEP, BLOCK_STEPS = W::BLOCK / STEP;
-    constexpr int COLUMNS = TILE_ROWS / 8, HEIGHT = WARP_WEIGHTS / 16;   // products side by side and one below the other
+    constexpr int COLUMNS = TILE_ROWS / 8, HEIGHT = WARP_WEIGHTS / 16;   // products side by side, and on top of another
     static_assert(K % W::BLOCK == 0);
     extern __shared__ __align__(16) uint8_t shared[];
     S& s = *(S*) shared;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, group = lane >> 2, part = lane & 3;
-    const int mine = warp * WARP_WEIGHTS + group;   // a lane has every eighth row of its warp's weights from this one on
+    const int mine = warp * WARP_WEIGHTS + group;   // a lane has every eighth row of its warp's weights from this one
     int* const counter = tables.counters + (GATE_UP ? 0 : 1);
     const int first_tile = tables.first_tile[b.e0], items = (tables.first_tile[b.e1] - first_tile) * TILES_WIDE;
 
@@ -222,7 +224,8 @@ tile_kernel(const fused::Batch b, const Tables tables, size_t weights_at, size_t
         const uint8_t* const weights = b.blob[expert - b.e0] + weights_at;
         const auto get_row = [&](int r) {   // gate and up rows take turns of eight
             if constexpr (GATE_UP)
-                return weights + ((r & 8) ? up_off : 0) + (size_t) (wide * FEATURES + (r >> 4) * 8 + (r & 7)) * row_bytes;
+                return weights + ((r & 8) ? up_off : 0) +
+                       (size_t) (wide * FEATURES + (r >> 4) * 8 + (r & 7)) * row_bytes;
             else
                 return weights + (size_t) (wide * TILE_WEIGHTS + r) * row_bytes;
         };
@@ -240,7 +243,9 @@ tile_kernel(const fused::Batch b, const Tables tables, size_t weights_at, size_t
 #pragma unroll
             for (int i = tid; i < TILE_ROWS * STEP / 8; i += THREADS) {
                 const int r = i / (STEP / 8), piece = i % (STEP / 8);
-                if (r < n) copy_ahead(s.x[step & 1][r] + 8 * piece, x + (size_t) s.source[r] * K + step * STEP + 8 * piece);
+                if (r < n)
+                    copy_ahead(s.x[step & 1][r] + 8 * piece,
+                               x + (size_t) s.source[r] * K + step * STEP + 8 * piece);
             }
         };
 
@@ -287,7 +292,8 @@ tile_kernel(const fused::Batch b, const Tables tables, size_t weights_at, size_t
                     for (int c = 0; c < WIDE; c += 2) {
                         // 16 rows, of which each lane addresses row (lane & 7) of one 8 x 8 matrix
                         uint32_t v[4];
-                        load_x4(v, s.x[step & 1][8 * c + 8 * (lane >> 4) + (lane & 7)] + 16 * k + 8 * ((lane >> 3) & 1));
+                        load_x4(v, s.x[step & 1][8 * c + 8 * (lane >> 4) + (lane & 7)] + 16 * k +
+                                       8 * ((lane >> 3) & 1));
 #pragma unroll
                         for (int i = 0; i < HEIGHT; ++i) {
                             multiply(acc[i][c], a[i], v[0], v[1]);
@@ -315,7 +321,8 @@ tile_kernel(const fused::Batch b, const Tables tables, size_t weights_at, size_t
                     const float v[2] = {acc[i][c][q] * unit, acc[i][c][2 + q] * unit};
                     if constexpr (GATE_UP) {
                         const int feature = warp * (WARP_WEIGHTS / 2) + 8 * i + group;
-                        s.h[r][feature / 16 * 16 + get_place(feature % 16)] = to_half(v[0] / (1.0f + __expf(-v[0])) * v[1] * H_UNIT);
+                        s.h[r][feature / 16 * 16 + get_place(feature % 16)] =
+                            to_half(v[0] / (1.0f + __expf(-v[0])) * v[1] * H_UNIT);
                     } else {
                         s.out[r][mine + 16 * i] = to_half(v[0]);
                         s.out[r][mine + 16 * i + 8] = to_half(v[1]);
@@ -357,7 +364,8 @@ int get_attribute(cudaDeviceAttr attribute) {
 bool is_known(int type) { return type == Q6_K || type == Q8_0; }
 
 /// Launches the products of format `type`: a block of threads for each of the card's processors.
-template <bool GATE_UP, class... Args> void launch(int type, int64_t most_items, cudaStream_t stream, const Args&... args) {
+template <bool GATE_UP, class... Args>
+void launch(int type, int64_t most_items, cudaStream_t stream, const Args&... args) {
     const unsigned blocks = (unsigned) std::min<int64_t>(most_items, get_attribute(cudaDevAttrMultiProcessorCount));
     const auto go = [&]<int TYPE>() {
         check(cudaFuncSetAttribute(tile_kernel<TYPE, GATE_UP>, cudaFuncAttributeMaxDynamicSharedMemorySize,
@@ -381,8 +389,8 @@ size_t get_scratch_bytes(int64_t n) { return (size_t) n * INNER * sizeof(uint16_
 
 void scale_input(const float* x, int64_t tokens, void* out, void* stream) {
     uint16_t* const to = (uint16_t*) out;
-    scale_kernel<WIDTH><<<(unsigned) ((tokens + 7) / 8), THREADS, 0, (cudaStream_t) stream>>>(x, tokens, to,
-                                                                                             (float*) (to + tokens * WIDTH));
+    float* const scales = (float*) (to + tokens * WIDTH);
+    scale_kernel<WIDTH><<<(unsigned) ((tokens + 7) / 8), THREADS, 0, (cudaStream_t) stream>>>(x, tokens, to, scales);
     check(cudaGetLastError(), "input");
 }
 
@@ -396,8 +404,8 @@ void run(const fused::Batch& b, const fused::NativeGeom& g, int n_expert, int64_
     const uint16_t* const values = (const uint16_t*) x;
     const float* const scales = (const float*) (values + tokens * WIDTH);
     const int64_t tiles = n / fused::kTileRows + (b.e1 - b.e0);
-    launch<true>(g.gu_type, tiles * (2 * INNER / TILE_WEIGHTS), s, b, tables, (size_t) 0, g.up_off, g.gu_row, values, scales,
-                 src, (uint16_t*) h);
+    launch<true>(g.gu_type, tiles * (2 * INNER / TILE_WEIGHTS), s, b, tables, (size_t) 0, g.up_off, g.gu_row, values,
+                 scales, src, (uint16_t*) h);
     launch<false>(g.d_type, tiles * (WIDTH / TILE_WEIGHTS), s, b, tables, g.down_off, (size_t) 0, g.d_row,
                   (const uint16_t*) h, (const float*) nullptr, src, out);
     check(cudaGetLastError(), "launch");

@@ -525,9 +525,9 @@ inline const MmqPlan& mmq_plan() {
 }
 // the FP16 buffers (Xs, Hh): only for the FP16 fallback path
 inline bool fp16_bufs(const MmqPlan& mp) { return mp.fallback; }
-// S23 (opt-in STRATA_HC_UPMIX=1): the hyper-connection read's up projection and gr_mix_r as one kernel (gr_upmix: gfx11,
-// and CUDA sm_80+ on chunks of 33+ tokens - there, with CUDA 13.3 on an RTX 5090, cuBLAS's up GEMM sums K in the fused
-// kernel's order and the read is the default pair's bits: gr_upmix_parity, STRATA_HC_UPMIX_CHECK);
+// S23 (opt-in STRATA_HC_UPMIX=1): the hyper-connection read's up projection and gr_mix_r as one kernel (gr_upmix:
+// gfx11, and CUDA sm_80+ on chunks of 33+ tokens - there, with CUDA 13.3 on an RTX 5090, cuBLAS's up GEMM sums K in
+// the fused kernel's order and the read is the default pair's bits: gr_upmix_parity, STRATA_HC_UPMIX_CHECK);
 // STRATA_HC_UPMIX_CHECK=N also runs the default pair on the first N reads and reports the difference of `mixed`
 inline int64_t pf_switch_min_t() {   // S23: STRATA_PF_SWITCH_MIN_T=N - the rounding-level prompt switches only on chunks of
     // N or more tokens (shorter prompts keep the default numerics, and their outputs; the switches pay on long ones)
@@ -542,10 +542,12 @@ inline bool pf_tiles() {
 inline fused::NativeGeom get_native_geometry(const strata::kernels::cpu::NativeFmt& f) {
     return {f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off, f.n_embd, f.n_ff};
 }
-// STRATA_PF_NARROW_RESIDUAL: the residual's rows as BF16 (prefill/kernels.hpp), rounded after every half's write
+// STRATA_PF_NARROW_RESIDUAL: the residual's rows as BF16 (prefill/kernels.hpp), rounded after every half's write.  Its
+// kernels take the hyper-connection matrices in BF16, which STRATA_HC_REQ8 does not keep.
 inline bool narrow_residual() {
+    static const bool has_matrices = !strata::settings().is_on("hc-req8", false);
     static const int asked = strata::settings().tri("pf-narrow-residual");
-    return runs_here_as_measured(asked);
+    return has_matrices && runs_here_as_measured(asked);
 }
 inline bool hc_upmix() {
     static const bool v = strata::settings().is_on("hc-upmix", false);
@@ -560,7 +562,8 @@ inline int64_t hc_upmix_min_t() {
     return 33;
 #endif
 }
-// STRATA_PF_GROUP_SCRATCH (on for Qwen4-35B-A3B on CUDA, where it was measured; else opt-in): on a layout whose every layer takes MMQ (no fused experts, no FP16 fallback or pf_wmma), the
+// STRATA_PF_GROUP_SCRATCH (on for Qwen4-35B-A3B on CUDA, where it was measured; else opt-in): on a layout whose every
+// layer takes MMQ (no fused experts or tiles, no FP16 fallback or pf_wmma), the
 // gate/up output, its SwiGLU and its q8_1 copy (GU, H, Hq) hold one expert group's rows instead of the whole chunk's:
 // a group's products read them and are done with them before the next group starts, so the products and the bits are
 // the ones of the chunk-sized buffers.  ~84 KB a token less, which lets a bigger chunk fit in the slots the prompt
@@ -651,7 +654,8 @@ inline const char* const kPfNames[kPfCount] = {"embed+steps", "hc read", "gdn", 
                                         "qsa attn", "router+shared", "host grouping", "gather", "wait copy", "dequant",
                                         "gemm gate/up", "gemm down", "combine", "ple", "kv stage", "gdn conv+gates",
                                         "gdn recurrence", "gdn out proj", "hc write", "hc read: down+silu", "hc read: up", "hc read: inject", "hc read: mix", "qsa: indexer gemms", "qsa: norm/rope/kv append/q prep"};
-// The MoE buffers that MMQ, the fused kernels and the tiles share, in elements: GU, H and Dm in floats, Xq and Hq in bytes.
+// The MoE buffers that MMQ, the fused kernels and the tiles share, in elements: GU, H and Dm in floats, Xq and Hq in
+// bytes.
 struct MoeBufs { size_t gu, h, xq, hq, dm; };
 // Whose needs they have for a chunk's full size: the fused kernels and the tiles need less than MMQ.
 enum class MoeLayout { Mmq, Fused, Tiles };
@@ -849,8 +853,8 @@ struct Prefill::Impl {
     // staging buffers this layout holds), and the lender's slots on top of them.  `ring` is `room_at` + `room` while
     // a roomed prompt runs and `rule` alone otherwise (set_ring_room_active).
     int ring_rule = 0, ring_room = 0, ring_room_at = 0;
-    // unless Mmq, a layer that runs MMQ or the FP16 path may write only stream_all_min() - 1 tokens' rows into this layout's
-    // MoE buffers; get_moe_layout() keeps the two in step (#583, #954)
+    // unless Mmq, a layer that runs MMQ or the FP16 path may write only stream_all_min() - 1 tokens' rows into this
+    // layout's MoE buffers; get_moe_layout() keeps the two in step (#583, #954)
     MoeLayout moe_layout = MoeLayout::Mmq;
     size_t gated_room = 0;   // floats of `gated`
     std::unique_ptr<Stager> stager;          // the unpinned experts' host copies (step 4)

@@ -789,10 +789,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     const bool fused_l = (use_mmq || fused_only) && stream_all && no_peer && lay.native && !had_gu && !had_d &&
                                          fused::native_supported(mmq_gt, mmq_dt, N, kFF);
                     bool dm16_used = false;   // STRATA_PF_DM16: this layer's down rows are FP16 (fused::dm_f16_used() after the experts)
-                    // Q6_K and Q8_0 experts in FP16 tiles (moe_f16_tiles.hpp), on the fused kernels' walk: the grouping
-                    // tables in H and the kernels' own H in GU
+                    // Q6_K and Q8_0 experts in FP16 tiles (moe_f16_tiles.hpp), on the fused kernels' walk: the
+                    // grouping tables in H and the kernels' own H in GU
                     const bool tiles_l = stream_all && m.moe_layout == MoeLayout::Tiles;
-                    const fused::NativeGeom geom = lay.native ? get_native_geometry(lay.fmt[(size_t) l]) : fused::NativeGeom{};
+                    const auto geom = lay.native ? get_native_geometry(lay.fmt[(size_t) l]) : fused::NativeGeom{};
                     void* const group_tables = tiles_l ? m.H : m.GU;
                     if (m.group_cap > 0 && (fused_l || !use_mmq)) {   // GU / H / Hq are one group's size
                         err = "prefill: STRATA_PF_GROUP_SCRATCH needs MMQ on every layer (a layer took the fused or FP16 path)";
@@ -801,12 +801,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // #583 / #954: the fused layout's GU/H/Xq hold the grouping tables and the int8 rows, sized for
                     // stream_all_min() - 1 tokens of MMQ's rows, so a layer that takes MMQ or the FP16 path at the FULL
                     // chunk would write T*K rows into a (stream_all_min() - 1)*K-row buffer: an illegal access, or a kernel
-                    // that never returns (the first ck() to see it is `prefill mmq: iota`, one prompt later).  get_moe_layout()
-                    // and fused_ring() keep the shrink and this decision in step; this is the backstop for anything that
-                    // drifts: a clear error, never a hang.
-                    // STRATA_DBG_FORCE_SLOW_LAYER=1 (a test of the backstop): layer 0 counts as one the fused path does not take
+                    // that never returns (the first ck() to see it is `prefill mmq: iota`, one prompt later).
+                    // get_moe_layout() and fused_ring() keep the shrink and this decision in step; this is the
+                    // backstop for anything that drifts: a clear error, never a hang. STRATA_DBG_FORCE_SLOW_LAYER=1 (a
+                    // test of the backstop): layer 0 counts as one the fused path does not take
                     static const bool force_slow = strata::settings().is_on("dbg-force-slow-layer", false);
-                    if (((!fused_l && !tiles_l) || (force_slow && l == 0)) && m.moe_layout != MoeLayout::Mmq && T >= stream_all_min()) {
+                    if (((!fused_l && !tiles_l) || (force_slow && l == 0)) && m.moe_layout != MoeLayout::Mmq &&
+                        T >= stream_all_min()) {
                         err = "prefill: this layout's MoE buffers are too small for layer " + std::to_string(l) +
                               "'s expert path at a chunk of " + std::to_string(T) + " tokens";
                         return false;
@@ -854,7 +855,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         // the layer's input to int8 once per token; the rows of each expert from the router's ids
                         if (tiles_l) f16_tiles::scale_input(m.mixed, T, m.Xq, m.cs);
                         else fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
-                        fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, group_tables, m.slot_dev, m.src_dev, m.cs);
+                        fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, group_tables, m.slot_dev, m.src_dev,
+                                     m.cs);
                         // launches over the experts in id order, each at most kMaxBatch experts (STRATA_PF_BATCH: below)
                         // of which at most a third of the ring streamed: the next batch's blobs arrive while one computes.
                         // An expert the routing did not pick has no tiles; its ring slot is given back with its batch.
@@ -905,8 +907,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             pt.mark(kPfGemmGU, cs);
                             fused::want_dm_f16(pf_dm16() && rows_cpu == 0 && ((reinterpret_cast<uintptr_t>(m.shared) | reinterpret_cast<uintptr_t>(m.bo)) & 15) == 0);
                             if (tiles_l) {
-                                f16_tiles::run(b, geom, (int) m.g->n_expert, T * K, group_tables, m.Xq, T, m.src_dev, m.GU,
-                                               reinterpret_cast<uint16_t*>(m.Dm), m.cs);
+                                f16_tiles::run(b, geom, (int) m.g->n_expert, T * K, group_tables, m.Xq, T, m.src_dev,
+                                               m.GU, reinterpret_cast<uint16_t*>(m.Dm), m.cs);
                             } else if (wb) {
                                 wb->e0 = b.e0;
                                 wb->e1 = b.e1;
