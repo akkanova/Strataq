@@ -9,6 +9,10 @@ fork of [Basalt](https://github.com/jesdga95/basalt):
 - `src/common/kernels/cuda/whole_row_experts.cu`: grouped experts that load whole rows of weights at once.
 - `src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh`: the prompt attention in which eight neighbouring queries
   read their cells once, which Basalt adapted from ninfer (Apache-2.0, `third_party/ninfer/NOTICE.md`).
+- `src/models/qwen38/prefill/gdn_prompt.cu`: a prompt's delta-net layers in steps of 16 tokens on the tensor cores, which
+  Basalt adapted from Infernix (Apache-2.0) and ninfer (Apache-2.0, `third_party/ninfer/NOTICE.md`).
+- `src/models/qwen38/prefill/narrow_residual.cu`: the hyper-connection write and read of BF16 residual rows, whose form is
+  ninfer's (Apache-2.0).
 - `src/common/kernels/prefill/moe_mxfp4_i8.cu`: a prompt's MXFP4 experts on int8 tensor cores, read where they are.
 
 MIT License

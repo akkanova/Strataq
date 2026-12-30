@@ -15,7 +15,24 @@ StateCopier::~StateCopier() {
     }
 }
 
+void StateCopier::prepare(std::function<bool()> size) {
+    failed_ = false;
+    sizing_.push_back(std::async(std::launch::async, [size = std::move(size)] {
+        try {
+            return size();
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+    }));
+}
+
 bool StateCopier::copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes, cudaStream_t stream) {
+    failed_ = !queue_copy(to, offset, from, bytes, stream) || failed_;
+    return !failed_;
+}
+
+bool StateCopier::queue_copy(std::vector<uint8_t>& to, size_t offset, const void* from, size_t bytes,
+                             cudaStream_t stream) {
     if (bytes == 0)
         return true;
     Slot& slot = slots_[next_];
@@ -48,11 +65,11 @@ bool StateCopier::copy(std::vector<uint8_t>& to, size_t offset, const void* from
 }
 
 bool StateCopier::finish() {
-    bool ok = true;
     for (Slot& slot : slots_)
         if (slot.emptied.valid())
-            ok = slot.emptied.get() && ok;
-    return take_sizes() && ok;
+            failed_ = !slot.emptied.get() || failed_;
+    failed_ = !take_sizes() || failed_;
+    return !failed_;
 }
 
 /// Waits until the vectors have their sizes (on the worker's thread, or while it has no jobs).
@@ -168,6 +185,23 @@ bool Prefill::Impl::run_ple_block(const strata::kernels::PleWeights& pw, float* 
     return ok;
 }
 
+/// Writes `bo` (null: nothing) to the narrow residual `rows` and starts the read of `half` of the layer `v`.
+bool Prefill::Impl::write_read_narrow(uint16_t* rows, const float* bo, const core::LayerView& v, int half, int64_t T,
+                                      std::string& err) {
+    const core::WeightRef* norm = need(v, half == 0 ? "hc_attn_norm.weight" : "hc_ffn_norm.weight", err);
+    const core::WeightRef* inject = need(v, half == 0 ? "hc_attn_inject.weight" : "hc_ffn_inject.weight", err);
+    if (!norm || !inject)
+        return false;
+    if (inject->kind != core::WeightKind::Bf16InF32 || inject->q8_scale || (uintptr_t) inject->data % 16 != 0 ||
+        (uintptr_t) norm->data % 16 != 0) {
+        err = "prefill: the inject rows of a layer are not BF16 (STRATA_PF_NARROW_RESIDUAL=0 reads them)";
+        return false;
+    }
+    gr_write_read_narrow(rows, bo, inj, (const float*) norm->data, (const uint16_t*) inject->data, EPS, grs, xn16, T,
+                         cs);
+    return true;
+}
+
 bool Prefill::Impl::run_hc_read(const core::LayerView& v, int64_t layer, int half, int64_t T, bool& normed,
                                 const HcReadOpts& opts, PfTimer& pt, std::string& err) {
     Prefill::Impl& m = *this;
@@ -209,7 +243,10 @@ bool Prefill::Impl::run_hc_read(const core::LayerView& v, int64_t layer, int hal
         wu = &wu_q8;
     }
     pt.mark(kPfHc, cs);
-    if (gr_unfused())
+    if (opts.narrow && !normed && !m.write_read_narrow(opts.narrow, nullptr, v, half, T, err))
+        return false;
+    if (opts.narrow) {
+    } else if (gr_unfused())
         gr_norm(m.R, (const float*) wn->data, EPS, m.xn, m.xn16, T, cs, m.xn16_lo, xf16);
     else if (!normed)
         gr_norm_rs(m.R, (const float*) wn->data, EPS, m.grs, m.xn16, T, cs, m.xn16_lo, ldx, xf16);
@@ -230,14 +267,27 @@ bool Prefill::Impl::run_hc_read(const core::LayerView& v, int64_t layer, int hal
     bool upmixed = false;
     if (opts.allow_upmix && wu->q8_scale == nullptr && wu->kind == core::WeightKind::Bf16InF32 && wu->data &&
         wu->ne0 == LR && wu->ne1 == D) {
-        upmixed = gr_upmix(m.lo16, (const uint16_t*) wu->data, m.R, m.grs, (const float*) wn->data, m.mixed,
-                           m.mixed_bf, m.mixed_h, T, cs);
+        const uint16_t* w_up = (const uint16_t*) wu->data;
+        const float* w_norm = (const float*) wn->data;
+        // (the attention half reads only the 16-bit rows)
+        upmixed = opts.narrow ? gr_upmix(m.lo16, w_up, opts.narrow, m.grs, w_norm, half == 0 ? nullptr : m.mixed,
+                                         m.mixed_bf, m.mixed_h, T, cs)
+                              : gr_upmix(m.lo16, w_up, m.R, m.grs, w_norm, m.mixed, m.mixed_bf, m.mixed_h, T, cs);
+    }
+    if (opts.narrow && !upmixed) {
+        err = "prefill: " + v.name(su.c_str()) + " has no kernel for BF16 residual rows (STRATA_PF_NARROW_RESIDUAL=0)";
+        return false;
+    }
+    if (!upmixed && (size_t) (T * D) > m.gated_room) {
+        err = "prefill: no room for " + v.name(su.c_str()) +
+              "'s output, which gr_upmix keeps in registers (STRATA_PF_TILES=0)";
+        return false;
     }
     if (!upmixed && !bf16_proj(m.gemm, wu, m.lo16, m.gated, T, su, err, 0, m.lo16_lo, 0, cs))
         return false;
     if (opts.detail_marks)
         pt.mark(kPfHcInj, cs);
-    if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, m.xn16_lo, ldx_arg, cs, xf16))
+    if (!opts.narrow && !bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, m.xn16_lo, ldx_arg, cs, xf16))
         return false;
     if (opts.detail_marks)
         pt.mark(kPfHcMix, cs);
@@ -288,15 +338,12 @@ bool Prefill::Impl::run_gdn_layer(const core::LayerView& v, float* state, int64_
     const size_t state_bytes = (size_t) (conv_at + (uint64_t) C * (g.ssm_d_conv - 1)) * sizeof(float);
     const bool advanced = advance_with_copies(T, copies, {{state, state_bytes}}, [&](int64_t t0, int64_t n) {
         const float *qkv = m.qkv + t0 * C, *gate = m.gate + t0 * HV, *beta = m.beta + t0 * HV, *out_z = m.z + t0 * ZV;
-        float *h = m.hbuf + t0 * C, *y = m.y + t0 * ZV;
+        float *h = m.hbuf, *y = m.y + t0 * ZV;   // (h is done with before the next part)
         uint16_t* y_h = m.y_h + t0 * ld_out;
         pt.mark(kPfGdnConv, cs);
-        bool fused_gdn = false;
-#if defined(STRATA_USE_HIP)
-        fused_gdn = gdn_conv_recurrence_fused(conv, qkv, (const float*) wc->data, h, state, gate, beta, out_z,
-                                              (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), y, y_h, n, cs,
-                                              ld_y);
-#endif
+        const bool fused_gdn = gdn_conv_recurrence_fused(conv, qkv, (const float*) wc->data, h, state, gate, beta,
+                                                         out_z, (const float*) wnm->data, EPS, EPS, g.gdn_out_gate(), y,
+                                                         y_h, n, cs, ld_y);
         if (!fused_gdn)
             gdn_conv(conv, qkv, (const float*) wc->data, h, n, EPS, cs);
         pt.mark(kPfGdnRec, cs);

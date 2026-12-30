@@ -133,7 +133,9 @@ int64_t Prefill::lm_prepare(int64_t n, std::string& why, int64_t cap) {
             if (f.tail_off || mmq::fp4_activations(f.gu_type)) { why = "an NVFP4 layer"; return 0; }
         }
     }
-    if (m.fused_bufs) { why = "the fused expert layout"; return 0; }
+    if (m.moe_layout != MoeLayout::Mmq) { why = "the expert layout of the fused kernels or the tiles"; return 0; }
+    // (its groups are larger than run_impl's, which the cap is made for)
+    if (m.group_cap > 0) { why = "buffers of one expert group (STRATA_PF_GROUP_SCRATCH=0 has whole ones)"; return 0; }
     if (!m.GU || !m.Dm || (n_mmq > 0 && !m.ids_identity)) { why = "the MoE buffers are missing"; return 0; }
     // (an explicit STRATA_PREFILL_LM_TOKENS may be one chunk: the A/B against the default path, experts aside)
     const int64_t min_s = (lm_force_ || lm_force_env()) ? 1 : (lm_tokens_env() > 0 ? m.T : 2 * m.T);   // (lm_force_: run_multi - several prompts, however short)

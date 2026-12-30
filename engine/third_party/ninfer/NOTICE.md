@@ -1,6 +1,7 @@
 # ninfer, Apache License 2.0
 
-`engine/src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh` is adapted from
+`engine/src/models/qwen38/kernels/cuda/qsa_prompt_union.cuh`, and in `engine/src/models/qwen38/prefill/` the pipeline of
+`gdn_prompt.cu` and the kernel form of `narrow_residual.cu`, are adapted from
 [ninfer](https://github.com/Neroued/ninfer) by Neroued and the ninfer contributors, through
 [Basalt-Ampere](../basalt-ampere/NOTICE.md), which ported it first:
 
