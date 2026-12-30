@@ -7,7 +7,7 @@
 
 namespace strata::ngram {
 namespace {
-constexpr int64_t kLargestChunk = 8192;   // tokens the prompt path asks for at once, by default
+constexpr int64_t kLargestChunk = 8192;   // tokens the prompt path asks for at once, by default on most cards
 constexpr int64_t kSlice = 256;           // tokens a request: a decode step's rows wait behind one, and so does `stop`
 }  // namespace
 

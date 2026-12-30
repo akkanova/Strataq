@@ -547,7 +547,7 @@ inline fused::NativeGeom get_native_geometry(const strata::kernels::cpu::NativeF
 inline bool narrow_residual() {
     static const bool has_matrices = !strata::settings().is_on("hc-req8", false);
     static const int asked = strata::settings().tri("pf-narrow-residual");
-    return has_matrices && runs_here_as_measured(asked);
+    return has_matrices && core::get_kernel_geometry().has_hyper_connections() && runs_here_as_measured(asked);
 }
 inline bool hc_upmix() {
     static const bool v = strata::settings().is_on("hc-upmix", false);
@@ -562,7 +562,7 @@ inline int64_t hc_upmix_min_t() {
     return 33;
 #endif
 }
-// STRATA_PF_GROUP_SCRATCH (on for Qwen4-35B-A3B on CUDA, where it was measured; else opt-in): on a layout whose every
+// STRATA_PF_GROUP_SCRATCH (on where runs_here_as_measured; else opt-in): on a layout whose every
 // layer takes MMQ (no fused experts or tiles, no FP16 fallback or pf_wmma), the
 // gate/up output, its SwiGLU and its q8_1 copy (GU, H, Hq) hold one expert group's rows instead of the whole chunk's:
 // a group's products read them and are done with them before the next group starts, so the products and the bits are
@@ -571,14 +571,7 @@ inline int64_t hc_upmix_min_t() {
 // cap runs as sub-ranges of its experts (one expert holds at most T rows: a token routes to an expert once).
 inline bool pf_group_scratch() {
     static const int asked = strata::settings().tri("pf-group-scratch");
-#if defined(STRATA_USE_HIP)
-    static const bool on = asked == 1;
-#else
-    static const bool on = asked == 1 || (asked != 0 && core::with_kernel_shape([]<class Shape>() {
-        return Shape::g.ssm_v_heads == 32;
-    }));
-#endif
-    if (!on) return false;
+    if (asked != 1 && (asked == 0 || !runs_here_as_measured(-1))) return false;
     // decided once, with a line saying why when it stays off (recommend, never force: the switch is ignored, the prompt path is as before)
     static const bool ok = [] {
         const MmqPlan& mp = mmq_plan();
@@ -586,6 +579,10 @@ inline bool pf_group_scratch() {
         if (!mp.any || fp16_bufs(mp)) why = "the prompt path runs the FP16 path or pf_wmma here, not MMQ";   // the FP16 path's or pf_wmma's buffers
         else for (char c : mp.layer) if (!c) { why = "a layer does not take MMQ"; break; }
         if (why == nullptr) for (char c : mp.direct) if (c) { why = "STRATA_MMQ_DIRECT is on for a layer (its guard tables are per whole group)"; break; }   // per whole group
+        const auto& lay = strata::kernels::cpu::expert_layout();
+        for (size_t l = 0; why == nullptr && lay.native && l < lay.fmt.size(); ++l)   // (they take some layers, MMQ the others)
+            if (const auto& f = lay.fmt[l]; fused::native_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff))
+                why = "a layer takes the fused int8 kernels";
         if (why != nullptr && asked == 1)
             std::fprintf(stderr, "strata prefill: STRATA_PF_GROUP_SCRATCH=1 is ignored: %s%s", why, "\n");
         return why == nullptr;

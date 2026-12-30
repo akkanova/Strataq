@@ -440,7 +440,7 @@ constexpr SettingInfo kSettings[] = {
     {"pf-dm16", Switch, Qwen38, Default,
      "Writes prompt down rows as FP16 for the combine. The per-card defaults turn it on for gfx1151 (Windows)."},
     {"pf-group-scratch", Switch, Qwen38, Default,
-     "Sizes the prompt path's expert scratch per expert group to save VRAM. On by default for Qwen4-35B-A3B on CUDA."},
+     "Sizes the prompt path's expert scratch per expert group to save VRAM. On: Qwen4-35B-A3B on sm_86."},
     {"pf-hc-region", Switch, Qwen38, OptIn,
      "Lets the hyper-connection read's scratch share the attention/MoE region to save VRAM. Off by default."},
     {"pf-narrow-residual", Switch, Qwen38, Default,

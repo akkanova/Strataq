@@ -82,7 +82,7 @@ void gdn_recurrence(float* state, const float* h, const float* gate, const float
 void gdn_recurrence_variant(int variant, float* state, const float* h, const float* gate, const float* beta,
                             const float* z, const float* gamma, float eps, core::GdnOutGate out_gate, float* y,
                             uint16_t* y16, int64_t T, void* stream, int64_t ld16 = 0);
-/// gdn_conv + gdn_recurrence in one, on the matrix or tensor cores, with `hbuf` (the FP32 h buffer of gdn_conv, T x C)
+/// gdn_conv + gdn_recurrence in one, on the matrix or tensor cores, with `hbuf` (gdn_conv's h buffer)
 /// as scratch. Returns false, having launched nothing, when it does not apply: the caller then calls the two.
 ///   HIP: gfx12 with STRATA_GDN_CHUNKED=1 (STRATA_GDN_FUSE=0 off), but for short prompts and unaligned strides.
 ///   CUDA (gdn_prompt.cu): compute capability 8.6 with 32 value heads (Qwen4-35B-A3B) from 128 tokens on; any 8.0 and

@@ -841,8 +841,10 @@ bool runs_here_as_measured(int asked) {
         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess)
         return false;
     major = strata::cc_major_of(major);
-    return asked == 1 ? major >= 8 : major == 8 && strata::cc_minor_of(minor) == 6 &&
-           core::with_kernel_shape([]<class Shape>() { return Shape::g.ssm_v_heads == 32; });
+    // (Qwen3.6-35B-A3B runs on the same compiled shape, without hyper-connections)
+    const core::ModelGeometry& g = core::get_kernel_geometry();
+    return asked == 1 ? major >= 8 : major == 8 && strata::cc_minor_of(minor) == 6 && g.ssm_v_heads == 32 &&
+                                         g.has_hyper_connections();
 #endif
 }
 template <class Residual>

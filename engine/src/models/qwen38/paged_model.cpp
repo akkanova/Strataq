@@ -990,8 +990,6 @@ uint64_t get_head_bind_bytes(const Model& m, const ModelCard& card) {
     return m.mtp.bind_bytes((card.stage != nullptr ? card.stage->head : m.native_head).row_bytes(), m.n_vocab);
 }
 
-/// Gets what card `mc`'s prompt path borrows to read in chunks of `chunk` tokens (Prefill::bytes_needed and
-/// host_bytes_needed); `hand_off`: the card hands its rows to a next one.
 /// Gets the default of --prefill for a model on the one card `device`.  Larger chunks copy the missing experts fewer
 /// times, but take more memory from the resident ones, which the answer waits for: with Qwen4-35B-A3B on an RTX 3080
 /// 20 GB, reading 12,950 tokens and writing 300 took 4.40 s in one chunk and 4.67 s in two (4 starts).
@@ -1004,6 +1002,8 @@ int64_t get_prompt_ceiling(int device) {
     return total >= (15ull << 30) && strata::prefill::runs_here_as_measured(-1) ? kLargePromptCeiling : kPromptCeiling;
 }
 
+/// Gets what card `mc`'s prompt path borrows to read in chunks of `chunk` tokens (Prefill::bytes_needed and
+/// host_bytes_needed) while it is the current device; `hand_off`: the card hands its rows to a next one.
 strata::serve::PromptBuffers get_prompt_bytes(const Model& m, const ModelCard& mc, int64_t chunk, bool hand_off) {
     return {strata::prefill::Prefill::bytes_needed(m.g, *mc.own, chunk, m.srcp != nullptr),
             strata::prefill::Prefill::host_bytes_needed(chunk, hand_off)};
@@ -1955,6 +1955,7 @@ strata::serve::PromptBuffers PagedQwen::get_prompt_buffers(const PagedCard& card
                                                           int64_t tokens) const {
     if (is_lender(card) || (tokens <= m_.o.short_read && image_row_ptrs_.empty()))   // (the verify windows read it)
         return {};
+    const strata::core::OnDevice on(card.dev);   // (which kernels run, and so the buffers, depends on the card)
     const size_t k = get_model_index(card);
     return get_prompt_bytes(m_, cards_[k], chunk, k + 1 < cards_.size());
 }

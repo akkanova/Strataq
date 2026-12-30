@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#if !defined(__HIPCC__)   // (the header has stand-ins for AMD builds)
 namespace strata::prefill::f16_tiles {
 namespace {
 
@@ -412,3 +413,4 @@ void run(const fused::Batch& b, const fused::NativeGeom& g, int n_expert, int64_
 }
 
 }  // namespace strata::prefill::f16_tiles
+#endif
