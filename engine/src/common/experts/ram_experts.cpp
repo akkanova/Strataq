@@ -53,6 +53,7 @@ bool RamExperts::open(ExpertSource& files, uint64_t bytes, int ring, const State
     slot_bytes_ = (std::max<uint64_t>(*std::max_element(blob_bytes.begin(), blob_bytes.end()), 1) + 4095) / 4096 * 4096;
     ring_slots_ = (size_t) std::max(ring, 1);
     ring_owner_.assign(ring_slots_, -1);
+    ring_used_.assign(ring_slots_, 0);
     const uint64_t pool = bytes > ring_bytes() ? (bytes - ring_bytes()) / config.page_bytes * config.page_bytes : 0;
     config.chunk_bytes = std::max(std::min(config.chunk_bytes, pool) / config.page_bytes, (uint64_t) 1) *
                          config.page_bytes;
@@ -310,7 +311,7 @@ const uint8_t* RamExperts::blob(int64_t layer, int64_t expert) {
                                                            first_page_[idx]));
     }
     ++pages_.traffic().misses;
-    if (const uint8_t* staged = find_staged(layer, expert))
+    if (const uint8_t* staged = use_staged(layer, expert))
         return staged;
     Reads one;
     one.add(layer, expert, take_place(layer, expert));
@@ -380,7 +381,7 @@ void RamExperts::prefetch(int64_t layer, const int64_t* experts, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {
         if (holds(layer, experts[i])) {
             wait_d2h_if_pending(index_of(layer, experts[i]));
-        } else if (find_staged(layer, experts[i]) == nullptr) {
+        } else if (use_staged(layer, experts[i]) == nullptr) {
             reads.add(layer, experts[i], take_place(layer, experts[i]));
         }
     }
@@ -473,8 +474,12 @@ int RamExperts::admit_staged() {
     int admitted = 0;
     for (size_t slot = 0; slot < ring_slots_; ++slot) {
         const int64_t i = ring_owner_[slot];
-        if (i < 0 || first_page_[(size_t) i] != kNotResident)
+        if (i < 0 || !ring_used_[slot])
             continue;
+        if (first_page_[(size_t) i] != kNotResident) {   // (it came in another way)
+            ring_used_[slot] = 0;
+            continue;
+        }
 
         const int64_t layer = i / n_expert_;
         const int32_t first = pages_.admit(layer, i % n_expert_, now);
@@ -484,6 +489,7 @@ int RamExperts::admit_staged() {
         std::memcpy(get_page(first), ring_ + slot * slot_bytes_, (size_t) blob_bytes_[(size_t) layer]);
         ++pages_.traffic().loads;
         set_first_page((size_t) i, first);
+        ring_used_[slot] = 0;
         ++admitted;
     }
     return admitted;
@@ -500,13 +506,18 @@ uint8_t* RamExperts::take_slot(int64_t layer, int64_t expert) {
     const size_t slot = next_slot_;
     next_slot_ = (next_slot_ + 1) % ring_slots_;
     ring_owner_[slot] = (int64_t) index_of(layer, expert);
+    ring_used_[slot] = 1;
     return ring_ + slot * slot_bytes_;
 }
 
-/// Gets the staging buffer that holds an expert, or null.
-const uint8_t* RamExperts::find_staged(int64_t layer, int64_t expert) const {
+/// Gets the staging buffer that holds an expert, for a step that uses it, or null.
+const uint8_t* RamExperts::use_staged(int64_t layer, int64_t expert) {
     const auto at = std::find(ring_owner_.begin(), ring_owner_.end(), (int64_t) index_of(layer, expert));
-    return at == ring_owner_.end() ? nullptr : ring_ + (size_t) (at - ring_owner_.begin()) * slot_bytes_;
+    if (at == ring_owner_.end())
+        return nullptr;
+    const size_t slot = (size_t) (at - ring_owner_.begin());
+    ring_used_[slot] = 1;
+    return ring_ + slot * slot_bytes_;
 }
 
 void RamExperts::wait_d2h_if_pending(size_t index) {

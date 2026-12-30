@@ -119,8 +119,9 @@ public:
     void keep_places(bool on) { keep_places_ = on; }
     /// Brings the experts that the staging ring holds and the pool lacks (read from the SSD while keep_places kept
     /// the pool's places) into the pool, as a read without keep_places would have: each into free pages or those of
-    /// the least recently used expert of its size.  Gets how many came in.  Between steps, while no GPU reads the
-    /// pool's experts in place.
+    /// the least recently used expert of its size.  One that left the pool again comes back only after another step
+    /// used it; else each call would copy in what the pool had just given up as little used.  Gets how many came in.
+    /// Between steps, while no GPU reads the pool's experts in place.
     int admit_staged();
     /// Tells whether the pool holds expert (`layer`, `expert`).
     bool holds(int64_t layer, int64_t expert) const { return first_page_[index_of(layer, expert)] != kNotResident; }
@@ -170,7 +171,7 @@ private:
     /// Invalidates the paged engine's published addresses when an expert changes pages.
     void set_first_page(size_t index, int32_t first);
     uint8_t* take_slot(int64_t layer, int64_t expert);
-    const uint8_t* find_staged(int64_t layer, int64_t expert) const;
+    const uint8_t* use_staged(int64_t layer, int64_t expert);
     void wait_d2h_if_pending(size_t index);
     void clear_pending_moves_locked();
 
@@ -208,6 +209,7 @@ private:
     uint64_t slot_bytes_ = 0;              ///< a staging buffer: the largest expert, rounded up to 4 KiB
     size_t ring_slots_ = 0, next_slot_ = 0;
     std::vector<int64_t> ring_owner_;      ///< per staging buffer, the expert it holds (index_of), or -1
+    std::vector<char> ring_used_;          ///< per staging buffer, whether a step used its expert since it last came in
     /// The pool's clock when the CPU began the current layer (begin_layer): no expert used since gives its pages to
     /// one read from the SSD, as the layer's work may still read it (the previous layers' work is done).  0 before
     /// the first layer: only lower-ranked experts give way.

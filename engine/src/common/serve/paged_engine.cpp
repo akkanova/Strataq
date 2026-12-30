@@ -808,6 +808,10 @@ bool PagedEngine::decode_step() {
             swapped_ = copied_back_ = 0;
             adapt_ms_ = copy_back_ms_ = 0;
         }
+        const uint64_t ssd_bytes = ram_.pages().traffic().ssd_bytes;
+        if (const uint64_t bytes = ssd_bytes - std::exchange(ssd_bytes_said_, ssd_bytes); bytes > 0)
+            say("%.2f GiB of experts read from the SSD since the last answer (for prompts and to fill the pools too)\n",
+                (double) bytes / 1073741824.0);
         if (lent_checks_ > 0)
             say("experts in two GPUs' pools at once: %lld at most, %.2f on average over %lld publications so far\n",
                 (long long) most_held_twice_, (double) held_twice_ / (double) lent_checks_, (long long) lent_checks_);

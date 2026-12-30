@@ -118,6 +118,31 @@ int main() {
         check(staged.refill(16, wait, err) == 9 && staged.holds(1, 2),
               "deferred growth admits the full ranking beyond the initial chunk");
     }
+    {
+        Ssd staged_ssd;
+        RamExperts staged;
+        std::string err;
+        check(staged.open(staged_ssd, 5 * kPage, 1, layout, config, kBlobs, kExperts, ranking, err), err.c_str());
+        uint64_t wait = 0;
+        check(staged.refill(16, wait, err) == 2 && !staged.holds(0, 7), "the pool of three pages is full");
+        staged.keep_places(true);
+        const auto admit = [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the pool's clock counts milliseconds
+            return staged.admit_staged();
+        };
+        const auto evict = [&] { return staged.pages().replace({0, 7}, {0, 0}, err) == 1 && !staged.holds(0, 7); };
+        check(is_expert(staged.blob(0, 7), 0, 7) && admit() == 1 && staged.holds(0, 7),
+              "an expert that a step read from the SSD comes in between steps");
+        check(evict() && admit() == 0, "once it left again, it does not come back unused");
+        int reads = staged_ssd.reads;
+        check(is_expert(staged.blob(0, 7), 0, 7) && staged_ssd.reads == reads && admit() == 1,
+              "it comes back when a step used it again, without another read");
+        const int64_t expert = 7;
+        check(evict(), "it leaves once more");
+        reads = staged_ssd.reads;
+        staged.prefetch(0, &expert, 1);
+        check(staged_ssd.reads == reads && admit() == 1, "and when a step prefetched it");
+    }
     RamExperts ram;
     std::string err;
     // room for 12 pages: experts 0-2 of every layer (12 pages)

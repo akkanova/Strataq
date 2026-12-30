@@ -766,6 +766,7 @@ private:
     double adapt_ms_ = 0;              ///< the time those took, with update_room's
     int64_t copied_back_ = 0;          ///< the experts the GPU's pool evicted that were copied to RAM, since then
     double copy_back_ms_ = 0;          ///< the time the copies back took (all evictions', failed copies too)
+    uint64_t ssd_bytes_said_ = 0;      ///< the RAM pool's ssd_bytes when an answer last reported it
     /// Per card, the stream its moves' copies run on with adapt-overlap (land_claims; null until the first)
     std::vector<void*> move_streams_;
     /// Monotonic generation of async move-stream operations touching RAM (keep_copies D2H, copy_experts H2D) and the
