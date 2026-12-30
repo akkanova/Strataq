@@ -749,7 +749,12 @@ token's distribution from the engine before these changes (3c2f41380), top-1 agr
 between experts on the CPU and on the GPU: 2.8e-3 and 5.9e-3 here. The old engine with another chunk size fails too, and
 that only changes how rounding falls: the changes move the answers about as far. At 1,100 tokens the new engine passes
 with 3.2e-3 (98.4%), limit 6.8e-3. Two starts of the old engine differ by 2.6e-3 there, as the CPU's share of the
-experts depended on timing. No test that knows the right answers was run.
+experts depended on timing.
+
+**Are they worse?** No loss is visible. `score-texts.ts` in
+[benchmarks/bespoke/2026-12-29-strataq-basalt](../benchmarks/bespoke/2026-12-29-strataq-basalt/) measures how likely the
+true words of real texts are to an engine after prompts of 1,100 to 12,600 tokens. Over 38 questions, release 0.3.0-rc1
+and the engine after the second round (below) differ by 0.0004 ± 0.0026, with a score of 1.89 for going on with a text.
 
 An answer after a restore point inside a chunk was compared with the one after a whole read: the first tokens'
 probabilities agree as well as those of two whole reads.

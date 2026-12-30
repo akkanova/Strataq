@@ -3,14 +3,15 @@
  *  same prompts to the token, temperatures and lengths, so that its saved results can be compared with Strataq's.
  *
  *      node --experimental-transform-types run.ts --config FILE --out DIR [--label NAME] [--exe FILE]
- *          [--set NAME=VALUE,...] [--env NAME=VALUE,...] [--tests conv,prose] [--starts 1] [--repeats 2] [--app DIR]
- *          [--port 8098]
+ *          [--set NAME=VALUE,...] [--env NAME=VALUE,...] [--tests conv,prose] [--read 6400,12600] [--starts 1]
+ *          [--repeats 2] [--app DIR] [--port 8098]
  *
  *  FILE is a Strataq model configuration. --set changes or adds engine arguments (`--ram-mib=30720`), --env its
  *  environment. Each start measures the three answers --repeats times without a warm-up, as basalt-bench does, so the
- *  first round is the cold one. Results are added to `<out>/<label>.json`, and the logs go to `<out>/logs`.
+ *  first round is the cold one. --read then measures the reading of real text of about that many tokens. Results are
+ *  added to `<out>/<label>.json`, and the logs go to `<out>/logs`.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -38,7 +39,7 @@ const { values: o } = parseArgs({ options: {
     set: { type: 'string' }, env: { type: 'string' }, starts: { type: 'string', default: '1' },
     repeats: { type: 'string', default: '2' }, app: { type: 'string', default: path.join(CHECKOUT, 'app') },
     out: { type: 'string', default: import.meta.dirname }, port: { type: 'string', default: '8098' },
-    tests: { type: 'string' },
+    tests: { type: 'string' }, read: { type: 'string' },
 } });
 
 const config = getConfig(), url = `http://127.0.0.1:${o.port}`;
@@ -66,6 +67,10 @@ async function measureStart(start: number) {
             rounds.push(answers);
             const speeds = Object.entries(answers).map(([name, a]) =>
                 `${name} ${a.answerSpeed.toFixed(1)} (${a.answerTokens})`);
+            for (const size of o.read?.split(',').map(Number) ?? []) {
+                const answer = answers[`read-${size}`] = await ask(getLongText(round, size), 8, 0);
+                speeds.push(`read ${answer.promptTokens} at ${answer.promptSpeed.toFixed(0)}`);
+            }
             console.log(`${o.label} start ${start + 1} round ${round + 1}: ${speeds.join('  ')}`);
         }
     } finally {
@@ -79,6 +84,16 @@ function ask(prompt: string, maxTokens: number, temperature: number) {
     const thinking = config.arch === 'nemochonk' ? { reasoning_effort: 'low' } : { enable_thinking: false };
     return measureAnswer(url, prompt, maxTokens,
         { temperature, top_p: 0.95, top_k: 20, reasoning_effort: 'low', chat_template_kwargs: thinking });
+}
+
+/** Gets a prompt of about `tokens` tokens of this repository's documents, another part of them each round. */
+function getLongText(round: number, tokens: number): string {
+    const text = ['ENGINE_NOTES_QWEN', 'DEVELOPING', 'ENGINE_NOTES_RTX_3000'].map(name => execFileSync('git',
+        ['-C', CHECKOUT, 'show', `1fd56b82c:docs/${name}.md`], { encoding: 'utf8' })).join('\n\n');
+    const from = round * 9000, characters = Math.round(tokens * 3.05);
+    // (the first line keeps the server from reusing an earlier prompt)
+    return `[Reading ${crypto.randomUUID()}]\n${text.slice(from, from + characters)}\n\n`
+        + 'Answer with one word: which language is this text in?';
 }
 
 function getConfig(): ModelConfig {
