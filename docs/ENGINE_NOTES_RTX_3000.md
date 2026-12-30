@@ -4,8 +4,8 @@
 > on unequal pairs, size the narrower-link card's layer split so its layers fit completely in its VRAM (8 layers on the
 > 3060 beat `auto`'s 4 layers by ~15% decode); single-batch CPU pool (`pool-dep`) + coarse clock cut CPU expert time
 > from 0.094 → 0.079 ms/expert; GPU-side expert planning (`--gpu-expert-plan`) is enabled by default on single cards.
-> With Qwen4-35B-A3B and Mistral 5 Nano the 3080 runs every layer and the 3060 lends it experts, which is faster than
-> any layer split.  Mistral 5 Nano reads a prompt of 12,000 tokens at 3,700 tok/s on the pair
+> With Qwen3.8, Qwen4-35B-A3B and Mistral 5 Nano the 3080 runs every layer and the 3060 lends it experts, which is
+> at least as fast as any layer split.  Mistral 5 Nano reads a prompt of 12,000 tokens at 3,700 tok/s on the pair
 > ([how](#reading-prompts)).
 
 Part of [ENGINE_NOTES.md](ENGINE_NOTES.md), which lists all the parts.
@@ -611,7 +611,7 @@ Where the time went, and what changed:
   (`--layer-split 9`), a step took 15.9 ms (commit dd6ecb895). With `--layer-split auto` the 3080 runs every layer,
   and the 3060 computes the popular experts it holds (`LentExperts`) at the same time: 13.9 ms. Only 3 KB a token go
   over its slow link for each layer. Qwen4-35B-A3B [does the same](#qwen4-35b-a3b-on-that-pc-29-december-2026).
-  Qwen3.8 and DeepSeek lend experts too, but between cards that split the layers, and theirs do not follow the use
+  DeepSeek lends experts too, but between cards that split the layers, and its lent experts do not follow the use
   (`PagedModelFacts::adapts_lent_experts`): nobody has measured that.
 - **Learning the popular experts.** A prompt's experts now count like an answer's, and the pools take in up to 64
   experts a round instead of 8 (`choose_adaption`). How fast the counts fade was chosen anew with the real model.
@@ -630,16 +630,19 @@ faster one: the 3080 runs every layer, and the 3060 computes the experts that it
 `--layer-split auto` now does that (`take_lenders` in `qwen38/paged_model.cpp`). `--remote-experts off` or
 `--layer-split N` split the layers.
 
-Only this model on this pair of cards was measured, so `auto` still splits the layers in the other cases:
+Only this model and Qwen3.8 ([below](#qwen38-with-a-lender-30-december-2026)) on this pair of cards were measured, so
+`auto` still splits the layers in the other cases:
 
-- The model is not Qwen4-35B-A3B, or its experts are in a format that a lender cannot compute.
+- The model is another one, or its experts are in a format that a lender cannot compute.
 - The cards together have room for every expert. Then no expert waits for the CPU, and lending was not measured.
 - RAM has no room for copies of the experts that one card alone would lack. It reads those from RAM for a prompt.
+  (Qwen3.8 was measured with RAM for about four fifths of them and the rest on the SSD, so two thirds are enough.)
 - No card has room for all layers, or no other card has room for experts.
 - The cards are AMD's.
 
-`--remote-experts on` lends in the second, third and last case too. The fastest card with enough free memory runs the
-layers, even when another has more memory. `--gpu-mib` lists the cards by their numbers, as the Memory panel does.
+`--remote-experts on` lends in those cases too, except when a lender cannot compute the experts' format or no card has
+the room. The fastest card with enough free memory runs the layers, even when another has more memory. `--gpu-mib` lists
+the cards by their numbers, as the Memory panel does.
 
 The time to check a window of guesses, by its rows, and the answers' speed for a conversation, a long JSON list and an
 essay (the prompts and temperatures of Basalt-Ampere's benchmark). Two starts each, their mean:
@@ -689,8 +692,8 @@ What was tried and dropped:
 - **More experts side by side on the 3060** (14 instead of 6): no difference.
 
 **What is left.** The 3080 still waits about 50 us a layer for the 3060, most in the layers whose experts are Q8_0.
-The output layer takes 1.5 ms at 8 rows; Basalt-Ampere also splits that between the cards. Qwen3.8 was not measured
-with a lender, so it still splits its layers. Nobody has compiled or measured this on AMD cards.
+The output layer takes 1.5 ms at 8 rows; Basalt-Ampere also splits that between the cards. Qwen3.8 is
+[measured below](#qwen38-with-a-lender-30-december-2026). Nobody has compiled or measured this on AMD cards.
 
 ## Reading a prompt with Qwen4-35B-A3B (29 December 2026)
 
@@ -807,7 +810,8 @@ prompt in one chunk. The rest was its kernels. Milliseconds of the 3080 for one 
 - **Smaller buffers**, as those kernels need less than MMQ: 2.8 GiB borrowed for 13,000 tokens instead of 3.4, 1.7 for
   7,000 instead of 2.0.
 
-These are on by default only for Qwen4-35B-A3B on compute capability 8.6, the only case that was measured.
+Except for the larger chunk, these are on by default only for Qwen4-35B-A3B on compute capability 8.6, the only case
+that was measured.
 
 **What it does to the answers.** Eight real texts were cut off after 1,100 to 12,600 tokens, and the engine scored how
 each really goes on ("continue", 200 tokens) and a passage it had to repeat ("copy", 150). Lower is better:
@@ -894,3 +898,105 @@ old engine too, so they show nothing either way; one start of the new engine mat
 **What did not help.** Copying more weight blocks ahead (4, 6 or 8 steps instead of 2) was slower for whole windows.
 The tensor cores are not faster than the plain kernel for 2 tokens, nor for 512 output rows. The hyper-connection read
 on tensor cores loses below 4 tokens on the 3080 and below 6 on the 3060, because it takes a third launch.
+
+## Stalls while Qwen3.8 reads a prompt (30 December 2026)
+
+Qwen3.8-Flash-Next IQ3_S (GSQ-RCO, abliterated) has more weights than this PC's 46 GB of RAM can hold beside the GPUs.
+While it reads a prompt, threads read the missing experts from the SSD into buffers of their own. Now and then a prompt
+of 2,000 tokens took over a minute, with an idle SSD and 7 GB of RAM "available". In another set of tests that day, 2 of
+6 starts ended with `verify batch: timed out at layer N`.
+
+**The cause was huge pages.** Linux hands out memory in pages of 4 KB, or of 2 MB when a program asks for those.
+The buffers asked for 2 MB pages (`anon_alloc`). When the engine has locked 27 GB for its RAM pool, hardly any free
+block of 2 MB is left, so Linux moved other pages about to make one, again and again, while the prompt waited. It is
+not a lack of memory: a larger RAM pool without huge pages did not stall. The buffers now ask for 4 KB pages
+(`Scratch::reserve` in `piece_reads.cpp`).
+
+The first round of prompts after some answers, tokens per second. One start each, but two for the new engine with
+automatic RAM. In the second round only the shortest prompt was still slower with huge pages (138 against 274).
+
+| Settings | Prompt | Huge pages | 4 KB pages |
+| --- | ---: | ---: | ---: |
+| Automatic RAM, 65,536 tokens of context | 1,900 | 67 | 374, 386 |
+| `--ram-mib 30720 --layer-split 8`, 262,144 tokens, two conversations | 1,900 | 27 | 456 |
+| the same | 7,000 | 374 | 921 |
+| the same | 13,500 | 229 | 1,223 |
+
+Writing is as fast as before. None of the starts since ended with the time-out. But nobody has caught one with these
+counters running, so it is likely, not proven, that it had the same cause.
+
+**To recognize it:** `compact_stall` in `/proc/vmstat` grows while a prompt is read (by 465 in the first row, by 0
+now), and the threads named `strata-stage` use much system time.
+
+## Qwen3.8 with a lender (30 December 2026)
+
+The same model and PC, without the stalls. `--layer-split auto` now makes the 3080 run every layer while the 3060 lends
+it experts, as with [Qwen4-35B-A3B](#qwen4-35b-a3b-on-that-pc-29-december-2026). `--remote-experts off` or
+`--layer-split N` split the layers. Tokens per second with `--ram-mib 30720`, 262,144 tokens of context and two
+conversations; the means of two starts, with two rounds of answers after the prompts:
+
+| | `--layer-split 8` | `auto` before (10 layers on the 3060) | 3060 lends experts |
+| --- | ---: | ---: | ---: |
+| Reading 1,900 tokens | 524 | 496 | 641 |
+| Reading 7,000 | 970 | 1,008 | 1,584 |
+| Reading 26,600 | 1,439 | 1,519 | 2,145 |
+| Chat answer | 81 | 85 | 83 |
+| JSON list | 153 | 153 | 178 |
+| Essay | 78 | 80 | 84 |
+
+The lender's column has the larger chunks described next. With 8,192 tokens a chunk it read 26,600 tokens at 1,521 to
+1,543, no faster than `auto` did. Chats are not faster either. Only this unequal pair was measured, and no PC with less
+RAM: two equal cards may read prompts faster with split layers.
+
+**Larger chunks.** Each chunk of a prompt copies the experts that the 3080 lacks again. Waiting for those copies took
+37% of a chunk of 8,192 tokens, and the last 2,000 tokens of a prompt took 3.7 s, almost as long as a full chunk (4.5
+s). When one RTX 30 card with 16 GB or more runs every layer, chunks may now have 16,384 tokens (`get_prompt_ceiling`),
+as with Qwen4-35B-A3B. One to three starts of two rounds each, with automatic RAM, 65,536 tokens of context and one
+conversation:
+
+| Largest chunk (`--prefill-chunk`) | 13,000 to 13,500 tokens | 26,600 |
+| --- | ---: | ---: |
+| 8,192, with a lender | 1,482-1,507 | 1,437-1,498 |
+| 16,384, with a lender | 1,988-2,071 | 2,125-2,133 |
+| 27,648, with a lender | 1,910-2,001 | 2,371-2,618 |
+| 8,192, 3080 alone | 1,521-1,580 | 1,582-1,594 |
+| 16,384, 3080 alone | 2,046-2,139 | 2,188-2,199 |
+| 8,192, split layers | 1,151-1,202 | 1,318-1,357 |
+| 16,384, split layers | 1,071-1,139 | 1,305-1,330 |
+
+The 3080 alone reads such prompts as fast as with a lender, as the 3060 does not help there. The largest chunk took
+7.9 GiB from the experts on the GPU, so it is not the default. Split layers gain nothing and keep
+8,192.
+
+**Experts copied into RAM again and again.** At first, answers after a prompt read in the larger chunks were slow: 62
+tokens per second in chats instead of 83, and at worst 22 in an essay. Experts that a step reads from the SSD wait in a
+staging buffer and enter the RAM pool between steps (`RamExperts::admit_staged`). One that the pool gave up again, as
+little used, was still in the buffer, so it came in again at the next step and pushed out another. In the worst case
+that made 12,600 copies in 300 calls, while the whole answer read about 1,000 experts from the SSD. An expert now comes
+in again only after a step used it. With a lender and two starts each, answers after a prompt of 26,600 tokens:
+
+| Largest chunk | Chat, before | now | Essay, before | now |
+| --- | ---: | ---: | ---: | ---: |
+| 8,192 | 83 | 87 | 82 | 86 |
+| 16,384 | 62 | 86 | 60 | 87 |
+
+The log now says after each answer how much was read from the SSD since the one before, for prompts and to fill the
+pools too.
+
+**What it does to the answers.** `score-texts.ts`, as for Qwen4-35B-A3B: 38 questions, lower is better.
+
+| Mean negative log probability | Continue | Copy |
+| --- | ---: | ---: |
+| Release 0.3.0-rc1, split layers | 1.740 | 0.050 |
+| Now, split layers, two starts | 1.740, 1.737 | 0.051, 0.051 |
+| Now, 3060 lends experts, chunks of 16,384, two starts | 1.744, 1.743 | 0.055, 0.053 |
+
+A lender scores slightly worse than split layers: by 0.0035 +- 0.0047 and 0.0041 +- 0.0021 in the two pairs of starts.
+That is 0.2% of the score, about as much as two starts of the same setup differ (0.001 to 0.002). A small loss is
+likely, and its cause is not known. The larger chunks are not it (-0.0005 +- 0.0019 against 8,192).
+
+**Tried and left off:** the recurrence, residual and tile kernels of Qwen4-35B-A3B (`STRATA_GDN_FUSED=1`,
+`STRATA_PF_NARROW_RESIDUAL=1`, `STRATA_PF_TILES=1`) read 6 to 8% faster and scored 0.002 +- 0.002 worse.
+
+**What is left.** Basalt-Ampere read 1,900 tokens at 931 tok/s and 26,600 at 3,179 on this PC (7,000 at 1,460). Of a
+chunk of 16,384 tokens here, the experts' products take 29% and waiting for experts from RAM 18%.

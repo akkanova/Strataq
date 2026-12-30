@@ -35,6 +35,8 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const Residual* R, con
 /// Tells whether a prompt kernel should run that was measured only for Qwen4-35B-A3B on compute capability 8.6: there
 /// by default, and with `asked` (a setting's 1 or 0; -1: not set) on any card from 8.0 on, or never.
 bool runs_here_as_measured(int asked);
+/// Tells whether the current device has compute capability 8.6 (an RTX 30 card).
+bool is_rtx_30_card();
 
 /// The narrow residual: the prompt chunk's rows R as BF16 rows [T][HC][N] instead of FP32.
 /// rows = bf16(R)

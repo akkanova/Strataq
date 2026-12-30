@@ -830,22 +830,28 @@ void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float*
         check("gr_mix_r");
     });
 }
-bool runs_here_as_measured(int asked) {
+/// Gets the current device's compute capability, as 86 for 8.6; 0 on an AMD card or when it cannot be read.
+static int read_compute_capability() {
 #if defined(__HIPCC__)
-    (void) asked;
-    return false;
+    return 0;
 #else
     int device = 0, major = 0, minor = 0;
-    if (asked == 0 || cudaGetDevice(&device) != cudaSuccess ||
+    if (cudaGetDevice(&device) != cudaSuccess ||
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess)
-        return false;
-    major = strata::cc_major_of(major);
+        return 0;
+    return strata::cc_major_of(major) * 10 + strata::cc_minor_of(minor);
+#endif
+}
+bool runs_here_as_measured(int asked) {
+    if (asked >= 0)
+        return asked == 1 && read_compute_capability() >= 80;
     // (Qwen3.6-35B-A3B runs on the same compiled shape, without hyper-connections)
     const core::ModelGeometry& g = core::get_kernel_geometry();
-    return asked == 1 ? major >= 8 : major == 8 && strata::cc_minor_of(minor) == 6 && g.ssm_v_heads == 32 &&
-                                         g.has_hyper_connections();
-#endif
+    return is_rtx_30_card() && g.ssm_v_heads == 32 && g.has_hyper_connections();
+}
+bool is_rtx_30_card() {
+    return read_compute_capability() == 86;
 }
 template <class Residual>
 bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const Residual* R, const float* rs, const float* w_norm,

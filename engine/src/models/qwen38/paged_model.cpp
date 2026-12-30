@@ -990,16 +990,19 @@ uint64_t get_head_bind_bytes(const Model& m, const ModelCard& card) {
     return m.mtp.bind_bytes((card.stage != nullptr ? card.stage->head : m.native_head).row_bytes(), m.n_vocab);
 }
 
-/// Gets the default of --prefill for a model on the one card `device`.  Larger chunks copy the missing experts fewer
-/// times, but take more memory from the resident ones, which the answer waits for: with Qwen4-35B-A3B on an RTX 3080
-/// 20 GB, reading 12,950 tokens and writing 300 took 4.40 s in one chunk and 4.67 s in two (4 starts).
+/// Gets the default of --prefill for a model whose layers all run on the card `device`.  Larger chunks copy the missing
+/// experts fewer times, but take more memory from the resident ones, which the answer waits for.  On an RTX 3080 20 GB,
+/// reading 12,950 tokens with Qwen4-35B-A3B and writing 300 took 4.40 s in one chunk and 4.67 s in two (4 starts), and
+/// Qwen3.8 IQ3_S read 26,600 tokens at 2,130 tok/s instead of 1,460 (docs/ENGINE_NOTES_RTX_3000.md).
 int64_t get_prompt_ceiling(int device) {
     const strata::core::OnDevice on(device);
     std::string name;
     uint64_t total = 0, free = 0;
     bool integrated = false;
     strata::core::read_gpu_memory(device, name, total, free, integrated);
-    return total >= (15ull << 30) && strata::prefill::runs_here_as_measured(-1) ? kLargePromptCeiling : kPromptCeiling;
+    const bool is_measured =   // (not with Qwen3.6-35B-A3B, which has no hyper-connections)
+        strata::prefill::is_rtx_30_card() && strata::core::get_kernel_geometry().has_hyper_connections();
+    return total >= (15ull << 30) && is_measured ? kLargePromptCeiling : kPromptCeiling;
 }
 
 /// Gets what card `mc`'s prompt path borrows to read in chunks of `chunk` tokens (Prefill::bytes_needed and
@@ -2021,22 +2024,30 @@ std::string get_default_split_refusal(const Options& o) {
 /// What take_lenders needs to know of a model file: its weights on the GPUs besides the experts, and the experts'.
 struct LendableModel {
     uint64_t dense_bytes = 0, expert_bytes = 0;
+    /// Whether lending was measured with some experts that neither the first GPU nor RAM holds
+    bool may_read_ssd = false;
 };
 
-/// Reads the model whose first shard is `path`, or nothing when it is not Qwen4-35B-A3B, for which alone lending was
-/// measured, or a lender could not compute its experts' formats (LentWindow::takes_experts).
-std::optional<LendableModel> read_lendable_model(const std::string& path) {
-    constexpr const strata::core::ModelGeometry& measured = strata::core::Qwen4_35B::g;
+/// Tells whether two models have the sizes in common that a lender's work depends on.
+bool have_same_experts(const strata::core::ModelGeometry& a, const strata::core::ModelGeometry& b) {
+    return a.n_layers == b.n_layers && a.n_expert == b.n_expert && a.n_embd == b.n_embd && a.n_ff == b.n_ff;
+}
+
+/// Reads the model whose first shard is `path`, or nothing when a lender could not compute its experts' formats
+/// (LentWindow::takes_experts) or, unless `forced`, when lending was not measured for it.
+std::optional<LendableModel> read_lendable_model(const std::string& path, bool forced) {
     LendableModel model;
-    std::vector<std::array<int, 3>> types((size_t) measured.n_layers, {-1, -1, -1});   // per layer: gate, up, down
+    strata::core::ModelGeometry g;
+    std::vector<std::array<int, 3>> types;   // per layer: gate, up, down
     try {
         const std::vector<std::string> shards = strata::gguf_split_paths(path);
         const strata::GgufFile first(shards.at(0));
-        strata::core::ModelGeometry g;
-        if (!strata::read_geometry(first, g).empty() || g.n_layers != measured.n_layers ||
-            g.n_expert != measured.n_expert || g.n_embd != measured.n_embd || g.n_ff != measured.n_ff ||
-            first.get("prism.hadamard.block_size") != nullptr)
+        if (!strata::read_geometry(first, g).empty() || first.get("prism.hadamard.block_size") != nullptr)
             return std::nullopt;
+        model.may_read_ssd = have_same_experts(g, strata::core::FlashNext::g);
+        if (!forced && !model.may_read_ssd && !have_same_experts(g, strata::core::Qwen4_35B::g))
+            return std::nullopt;
+        types.assign((size_t) g.n_layers, {-1, -1, -1});
         for (const std::string& shard : shards) {
             const strata::GgufFile file(shard, &first);
             for (const strata::TensorInfo& t : file.tensors()) {
@@ -2058,15 +2069,16 @@ std::optional<LendableModel> read_lendable_model(const std::string& path) {
     } catch (const std::exception&) {   // (the load says what is wrong with the files)
         return std::nullopt;
     }
-    const bool takes = std::all_of(types.begin(), types.end(), [](const auto& t) {
-        return t[0] == t[1] && strata::kernels::native_expert_supported(t[0], t[2], measured.n_embd, measured.n_ff);
+    const bool takes = std::all_of(types.begin(), types.end(), [&](const auto& t) {
+        return t[0] == t[1] && strata::kernels::native_expert_supported(t[0], t[2], g.n_embd, g.n_ff);
     });
     return takes ? std::optional(model) : std::nullopt;
 }
 
 /// Chooses between the two ways of using several GPUs that --layer-split auto leaves open.  One GPU then runs every
 /// layer and the others lend it experts, which they compute at the same time as it does, where that was measured to be
-/// faster (Qwen4-35B-A3B on an RTX 3080 and an RTX 3060: docs/ENGINE_NOTES_RTX_3000.md) and plan_lending allows it.
+/// faster (Qwen4-35B-A3B and Qwen3.8 on an RTX 3080 and an RTX 3060: docs/ENGINE_NOTES_RTX_3000.md) or
+/// --remote-experts on asks for it, and plan_lending allows it.
 /// Gets those others, with `o` and `s` changed to that; or none, and the GPUs split the layers.
 std::vector<int> take_lenders(Options& o, PagedSettings& s) {
     /// What the engine takes on a GPU that runs layers besides weights, experts and the reserve: an RTX 3080's pool
@@ -2081,7 +2093,7 @@ std::vector<int> take_lenders(Options& o, PagedSettings& s) {
         s.remote_experts == "off" || s.gpu_experts_only || s.batch_groups != 1 || strata::core::device_count() < 2 ||
         !strata::settings().is_on("gpu-expert-plan", true) || strata::settings().int_or("primary-device", 0) > 0)
         return {};
-    const std::optional<LendableModel> model = read_lendable_model(o.native_preset);
+    const std::optional<LendableModel> model = read_lendable_model(o.native_preset, forced);
     if (!model)
         return {};
     std::vector<strata::core::LendingCard> gpus;
@@ -2098,7 +2110,10 @@ std::vector<int> take_lenders(Options& o, PagedSettings& s) {
             room = std::min(room, (uint64_t) asked << 20);
         gpus.push_back({d, strata::core::get_card_speed(d), room});
     }
-    const uint64_t ram = strata::serve::get_ram_pool_bytes(s, o.resident_headroom, model->expert_bytes);
+    // (Qwen3.8 was measured with RAM for about four fifths of what the first GPU lacks, the rest on the SSD; with much
+    // less, each chunk of a prompt would wait for the SSD)
+    const uint64_t pool = strata::serve::get_ram_pool_bytes(s, o.resident_headroom, model->expert_bytes);
+    const uint64_t ram = model->may_read_ssd ? pool / 2 * 3 : pool;
     const strata::core::LendingPlan plan =
         strata::core::plan_lending(gpus, model->dense_bytes, model->expert_bytes, ram, forced);
     if (plan.main < 0) {
