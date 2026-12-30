@@ -9,7 +9,8 @@
  *  FILE is a Strataq model configuration. --set changes or adds engine arguments (`--ram-mib=30720`), --env its
  *  environment. Each start measures the three answers --repeats times without a warm-up, as basalt-bench does, so the
  *  first round is the cold one. --read then measures the reading of real text of about that many tokens. Results are
- *  added to `<out>/<label>.json`, and the logs go to `<out>/logs`.
+ *  added to `<out>/<label>.json`, and the logs go to `<out>/logs`. --url URL measures the server that already runs
+ *  there, such as Basalt's, instead of starting one; FILE then only says which model it is.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -39,27 +40,28 @@ const { values: o } = parseArgs({ options: {
     set: { type: 'string' }, env: { type: 'string' }, starts: { type: 'string', default: '1' },
     repeats: { type: 'string', default: '2' }, app: { type: 'string', default: path.join(CHECKOUT, 'app') },
     out: { type: 'string', default: import.meta.dirname }, port: { type: 'string', default: '8098' },
-    tests: { type: 'string' }, read: { type: 'string' },
+    tests: { type: 'string' }, read: { type: 'string' }, url: { type: 'string' },
 } });
 
-const config = getConfig(), url = `http://127.0.0.1:${o.port}`;
+const config = getConfig(), url = o.url ?? `http://127.0.0.1:${o.port}`;
 const file = path.join(o.out!, `${o.label}.json`);
 const results = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as object[] : [];
 for (let start = 0; start < Number(o.starts); start++)
     await measureStart(start);
 
 async function measureStart(start: number) {
-    const server = startServer(start), rounds: Record<string, Answer>[] = [];
+    const server = o.url ? undefined : startServer(start), rounds: Record<string, Answer>[] = [];
     try {
         await waitUntil('the model', 600, async () => {
-            if (server.exitCode !== null)
+            if (server && server.exitCode !== null)
                 throw new Error('The server ended while loading.');
             return (await ask('Say hello.', 8, 0)).answerTokens > 0;
         });
-        await waitUntil('the experts', 300, async () => {
-            const memory = await (await fetch(`${url}/api/memory`)).json() as { expertFill: { loaded: boolean } };
-            return memory.expertFill.loaded;
-        });
+        if (server)
+            await waitUntil('the experts', 300, async () => {
+                const memory = await (await fetch(`${url}/api/memory`)).json() as { expertFill: { loaded: boolean } };
+                return memory.expertFill.loaded;
+            });
         for (let round = 0; round < Number(o.repeats); round++) {
             const answers: Record<string, Answer> = {};
             for (const test of TESTS.filter(t => !o.tests || o.tests.split(',').includes(t.name)))
@@ -76,7 +78,8 @@ async function measureStart(start: number) {
     } finally {
         results.push({ label: o.label, date: new Date().toISOString(), config, rounds });
         writeFileSync(file, JSON.stringify(results, null, 1));
-        await stopServer(server);
+        if (server)
+            await stopServer(server);
     }
 }
 

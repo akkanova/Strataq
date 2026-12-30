@@ -20,6 +20,8 @@ export interface Answer extends AnswerPrint {
     /** The answer's tokens after the first, by the time from the first to the last. */
     answerSpeed: number;
     finish: string;
+    /** The answer's last characters: an engine that breaks can write one character over and over, very fast. */
+    end: string;
     /** The server's own figures, as it sent them. */
     timings?: Record<string, number | null>;
 }
@@ -80,7 +82,7 @@ export async function measureAnswer(url: string, prompt: string, maxTokens: numb
         firstTokenMs, lastTokenMs,
         promptSpeed: (usage.prompt_tokens - reusedTokens) / firstTokenMs * 1000,
         answerSpeed: (usage.completion_tokens - 1) / (lastTokenMs - firstTokenMs) * 1000,
-        finish, ...getAnswerPrint(text), timings,
+        finish, end: text.slice(-120), ...getAnswerPrint(text), timings,
     };
 }
 
