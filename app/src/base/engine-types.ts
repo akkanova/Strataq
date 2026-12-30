@@ -157,3 +157,24 @@ export interface EngineStatus {
     };
     prefill?: { tokens: number; ms: number };
 }
+
+/** How often the decode steps used the model's experts since the engine started, as a status line gives it
+ *  (`expert_uses`, protocol.md): each cell counts a group of neighbouring experts, in layer order. */
+export interface ExpertUses {
+    /** How many experts the cells count together. */
+    experts: number;
+    uses: number[];
+    /** Of `uses`, those of experts that a GPU held in its memory. */
+    vram_uses: number[];
+}
+
+/** GET /api/expert-map's answer (null without counts): the use of the experts now, by the cells of ExpertUses. */
+export interface ExpertMap {
+    experts: number;
+    /** Uses per second, over the last second. */
+    rates: number[];
+    /** The share of each cell's recent uses that VRAM served, 0 to 1; null for a cell never used. */
+    vramShares: (number | null)[];
+    /** The same for all cells together. */
+    vramShare: number | null;
+}

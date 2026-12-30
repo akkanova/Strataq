@@ -987,5 +987,68 @@
         "pt": "Conversas na memória",
         "ru": "Разговоры в памяти",
         "zh": "内存中的对话"
+    },
+    "From VRAM": {
+        "de": "Aus dem VRAM",
+        "es": "Desde la VRAM",
+        "fr": "Depuis la VRAM",
+        "ja": "VRAM から",
+        "ko": "VRAM에서",
+        "pt": "Da VRAM",
+        "ru": "Из VRAM",
+        "zh": "来自显存"
+    },
+    "From RAM or SSD": {
+        "de": "Aus RAM oder SSD",
+        "es": "Desde la RAM o el SSD",
+        "fr": "Depuis la RAM ou le SSD",
+        "ja": "RAM または SSD から",
+        "ko": "RAM 또는 SSD에서",
+        "pt": "Da RAM ou do SSD",
+        "ru": "Из RAM или с SSD",
+        "zh": "来自内存或 SSD"
+    },
+    "Which experts the model uses now": {
+        "de": "Welche Experten das Modell gerade nutzt",
+        "es": "Qué expertos usa ahora el modelo",
+        "fr": "Quels experts le modèle utilise en ce moment",
+        "ja": "モデルが今使っているエキスパート",
+        "ko": "모델이 지금 사용하는 전문가",
+        "pt": "Quais especialistas o modelo usa agora",
+        "ru": "Каких экспертов модель использует сейчас",
+        "zh": "模型当前使用的专家"
+    },
+    "monitor.expert-map-help": {
+        "en": "An expert is a small part of the model that only some tokens use. Each hexagon is a group of about {n} of this model's {total} experts, in the order of its layers from the top left.",
+        "de": "Ein Experte ist ein kleiner Teil des Modells, den nur manche Tokens nutzen. Jedes Sechseck ist eine Gruppe von etwa {n} der {total} Experten dieses Modells, in der Reihenfolge seiner Schichten von oben links.",
+        "es": "Un experto es una pequeña parte del modelo que solo usan algunos tokens. Cada hexágono es un grupo de unos {n} de los {total} expertos de este modelo, en el orden de sus capas desde arriba a la izquierda.",
+        "fr": "Un expert est une petite partie du modèle que seuls certains tokens utilisent. Chaque hexagone est un groupe d'environ {n} des {total} experts de ce modèle, dans l'ordre de ses couches depuis le haut à gauche.",
+        "ja": "エキスパートは、一部のトークンだけが使うモデルの小さな部分です。六角形はそれぞれ、このモデルのエキスパート {total} 個のうち約 {n} 個のグループで、左上から層の順に並んでいます。",
+        "ko": "전문가는 일부 토큰만 사용하는 모델의 작은 부분입니다. 각 육각형은 이 모델의 전문가 {total}개 중 약 {n}개의 묶음이며, 왼쪽 위부터 레이어 순서로 놓여 있습니다.",
+        "pt": "Um especialista é uma pequena parte do modelo que só alguns tokens usam. Cada hexágono é um grupo de cerca de {n} dos {total} especialistas deste modelo, na ordem das camadas a partir do canto superior esquerdo.",
+        "ru": "Эксперт — это небольшая часть модели, которую используют лишь некоторые токены. Каждый шестиугольник — группа примерно из {n} экспертов этой модели (всего их {total}), в порядке слоёв от левого верхнего угла.",
+        "zh": "专家是模型中只有部分词元才会用到的一小部分。每个六边形代表此模型 {total} 个专家中的约 {n} 个，从左上角开始按层的顺序排列。"
+    },
+    "monitor.expert-glow-help": {
+        "en": "The glow is measured: the more often the model used a group in the last second of writing, compared with the other groups, the brighter it is. The single flashes come at random moments, more often in busier groups, as the real uses are too many to show. Reading prompts is not counted.",
+        "de": "Das Glühen ist gemessen: Je öfter das Modell eine Gruppe in der letzten Sekunde des Schreibens im Vergleich zu den anderen genutzt hat, desto heller ist sie. Die einzelnen Blitze kommen zu zufälligen Zeitpunkten, in stärker genutzten Gruppen öfter, denn die echten Nutzungen sind zu viele, um sie zu zeigen. Das Lesen von Prompts wird nicht gezählt.",
+        "es": "El brillo está medido: cuanto más usó el modelo un grupo en el último segundo de escritura, en comparación con los demás, más brilla. Los destellos sueltos aparecen en momentos al azar, más a menudo en los grupos más usados, porque los usos reales son demasiados para mostrarlos. La lectura de prompts no se cuenta.",
+        "fr": "La lueur est mesurée : plus le modèle a utilisé un groupe pendant la dernière seconde d'écriture, par rapport aux autres, plus il brille. Les éclats isolés arrivent à des moments aléatoires, plus souvent dans les groupes les plus utilisés, car les utilisations réelles sont trop nombreuses pour être montrées. La lecture des prompts n'est pas comptée.",
+        "ja": "光の強さは測定値です。直近 1 秒間の書き込みで、ほかのグループと比べて多く使われたグループほど明るくなります。個々のきらめきのタイミングはランダムで、よく使われるグループほど頻繁に起こります。実際の使用は多すぎて一つずつ表示できないためです。プロンプトの読み込みは数えません。",
+        "ko": "빛의 세기는 측정값입니다. 최근 1초 동안 답을 쓰면서 다른 묶음보다 많이 사용한 묶음일수록 밝습니다. 하나하나의 반짝임은 무작위 순간에 나타나며, 많이 쓰이는 묶음에서 더 자주 나타납니다. 실제 사용 횟수는 너무 많아 모두 보여 줄 수 없기 때문입니다. 프롬프트 읽기는 세지 않습니다.",
+        "pt": "O brilho é medido: quanto mais o modelo usou um grupo no último segundo de escrita, em comparação com os outros, mais ele brilha. Os lampejos isolados surgem em momentos aleatórios, com mais frequência nos grupos mais usados, pois os usos reais são muitos para mostrar. A leitura de prompts não é contada.",
+        "ru": "Свечение измерено: чем чаще модель использовала группу за последнюю секунду написания ответа по сравнению с другими, тем она ярче. Отдельные вспышки появляются в случайные моменты, чаще в более загруженных группах, потому что настоящих использований слишком много, чтобы показать каждое. Чтение промптов не учитывается.",
+        "zh": "亮度是实测的：在最近一秒的书写中，某组与其他组相比用得越多，就越亮。单次闪光出现的时刻是随机的，越繁忙的组闪得越频繁，因为实际使用次数太多，无法逐一显示。读取提示词不计入。"
+    },
+    "monitor.expert-shares-help": {
+        "en": "The percentages say where the experts were as the model lately used them. A hexagon is an outline when more than a quarter of its uses were of experts outside VRAM, which take longer.",
+        "de": "Die Prozentwerte sagen, wo die Experten waren, als das Modell sie zuletzt genutzt hat. Ein Sechseck ist nur ein Umriss, wenn mehr als ein Viertel seiner Nutzungen Experten außerhalb des VRAM betraf, die länger brauchen.",
+        "es": "Los porcentajes dicen dónde estaban los expertos cuando el modelo los usó últimamente. Un hexágono es solo un contorno cuando más de una cuarta parte de sus usos fueron de expertos fuera de la VRAM, que tardan más.",
+        "fr": "Les pourcentages indiquent où se trouvaient les experts quand le modèle les a utilisés dernièrement. Un hexagone n'est qu'un contour quand plus d'un quart de ses utilisations concernaient des experts hors de la VRAM, qui prennent plus de temps.",
+        "ja": "パーセントは、モデルが最近使ったときにエキスパートがどこにあったかを示します。使用の 4 分の 1 を超える分が VRAM の外のエキスパートだった六角形は、輪郭だけになります。VRAM の外のエキスパートは時間がかかります。",
+        "ko": "백분율은 모델이 최근에 전문가를 사용할 때 전문가가 어디에 있었는지를 나타냅니다. 사용의 4분의 1 넘게 VRAM 밖의 전문가였던 육각형은 윤곽선으로만 표시됩니다. VRAM 밖의 전문가는 시간이 더 걸립니다.",
+        "pt": "As porcentagens dizem onde os especialistas estavam quando o modelo os usou recentemente. Um hexágono é só um contorno quando mais de um quarto dos seus usos foram de especialistas fora da VRAM, que demoram mais.",
+        "ru": "Проценты показывают, где находились эксперты, когда модель недавно их использовала. Шестиугольник рисуется контуром, если больше четверти его использований пришлось на экспертов вне VRAM, которые работают дольше.",
+        "zh": "百分比表示模型最近使用专家时，它们位于何处。如果某个六边形超过四分之一的使用来自显存之外的专家，它就只显示轮廓；这些专家耗时更长。"
     }
 }

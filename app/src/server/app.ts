@@ -483,6 +483,9 @@ export class AppServer implements ChatHost {
             sendJson(res, 200, this.hardware.getHistory());
         });
 
+        r.add('GET', '/api/expert-map', (_, res) =>
+            sendJson(res, 200, this.model?.engine.expertUses.getMap() ?? null));
+
         r.add('GET', '/api/requests', (_, res) => sendJson(res, 200, this.monitor.list()));
         r.add('GET', '/api/requests/:id', (_, res, p) => {
             const record = this.monitor.get(p.id);

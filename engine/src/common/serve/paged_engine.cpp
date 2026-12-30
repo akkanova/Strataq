@@ -215,6 +215,13 @@ int PagedEngine::serve() {
         seen_ = usage;
         model_.routed_since_start.assign((size_t) (facts_.n_layers * facts_.n_expert), 0.0f);
     }
+    if (strata::kernels::get_expert_uses() != nullptr) {
+        std::vector<size_t> experts;
+        for (size_t i = 0; i < (size_t) (facts_.n_layers * facts_.n_expert); ++i)
+            if (facts_.expert_bytes[i / (size_t) facts_.n_expert] > 0)   // (some layers have no experts)
+                experts.push_back(i);
+        expert_uses_.open(std::move(experts));
+    }
     residency_changed_ = true;   // no expert has moved yet, but the devices need their first, empty tables
     if (std::string err; !publish_residency(err)) {
         say("error: publishing the initial expert addresses: %s\n", err.c_str());
@@ -746,6 +753,8 @@ bool PagedEngine::decode_step() {
         return false;
     }
     const std::vector<int32_t>& residency = model_.get_residency();
+    expert_uses_.add_new(strata::kernels::get_expert_uses(),
+                         [&](size_t i) { return find_holder(i, residency) != nullptr; });
     int64_t routed = 0;
     for (size_t i = 0; i < usage.size(); ++i) {
         if (usage[i] <= routed_before_[i])
@@ -945,6 +954,11 @@ void PagedEngine::add_totals(Json& status) const {
             .add("guess_room", t.guess_room.load()))
         .add("prefill", Json::object().add("tokens", t.prompt_tokens.load())
             .add("ms", (double) t.prompt_us.load() / 1000.0));
+    if (expert_uses_.get_experts() > 0) {
+        const strata::core::ExpertUses::Totals uses = expert_uses_.get_totals();
+        status.add("expert_uses", Json::object().add("experts", expert_uses_.get_experts())
+            .add("uses", Json::make_array(uses.all)).add("vram_uses", Json::make_array(uses.vram)));
+    }
 }
 
 

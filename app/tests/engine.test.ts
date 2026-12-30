@@ -39,6 +39,14 @@ describe.skipIf(!driver)('Engine (protocol driver)', () => {
         expect(engine.isRunning).toBe(false);
     });
 
+    it('keeps the counts of the experts\' uses out of the status', async () => {
+        const engine = await start();
+        await vi.waitFor(() => expect(engine.status?.decode).toBeDefined(), 5000);
+        expect(engine.status).not.toHaveProperty('expert_uses');
+        expect(engine.expertUses.getMap()).toMatchObject({ experts: 4, vramShares: [1, 0], vramShare: 0.75 });
+        await engine.stop();
+    });
+
     it('combines a preempted generation into one', async () => {
         const engine = await start('--preempt');
         const events = await collect(engine.generate([5], { maxNew: 6 }));

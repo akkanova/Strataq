@@ -57,6 +57,7 @@ const ANSWERS: Record<string, unknown> = {
     '/api/memory': MEMORY,
     '/api/hardware': { readings: [{ seconds: 1, gpus: [{ device: 0, name: 'Radeon', load: 37, temperature: 61 }],
         cpu: 12 }] },
+    '/api/expert-map': { experts: 40, rates: [0, 5, 90, 10], vramShares: [null, 1, 1, 0.2], vramShare: 0.875 },
     '/api/requests': [DETAIL],
     '/api/requests/q2': DETAIL,
     '/api/engine-settings': [
@@ -82,6 +83,8 @@ describe('App', () => {
                 : new Response(JSON.stringify(answer ?? {}), { status: path in ANSWERS ? 200 : 404 });
         });
         vi.stubGlobal('matchMedia', () => ({ matches: false }));
+        // (jsdom draws nothing)
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
         vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
         timers = vi.spyOn(window, 'setTimeout');
     });
@@ -95,7 +98,8 @@ describe('App', () => {
 
     it.each([['models', 'iq3_s'], ['get-models', 'Saved in C:/models/Q/Large'],
         ['chat', 'Ask qwen3.8'], ['activity', '10 of 40 tokens'], ['activity', '61 °C'],
-        ['activity', 'Conversations in memory'], ['tuning', 'Live settings'], ['connect', 'Anthropic API'],
+        ['activity', 'Conversations in memory'], ['activity', 'From VRAM87.5%'],
+        ['tuning', 'Live settings'], ['connect', 'Anthropic API'],
         ['preferences', 'About Strataq']])('shows the %s page', async (page, expected) => {
         window.location.hash = page;
         const root = await showApp();

@@ -500,26 +500,35 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
 namespace {
 /// Adds one pass's picks of a layer to its totals and its record while their switches are set (count_routing).
 __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int experts, int shared,
-                              RoutingCounts* totals, const routing_detail::Switches* on, uint32_t* record) {
-    extern __shared__ unsigned seen[];   // a bit per expert
+                              RoutingCounts* totals, const routing_detail::Switches* on, uint32_t* record,
+                              uint32_t* uses) {
+    extern __shared__ unsigned seen[];   // a bit per expert, then the pass's uses of each expert
+    unsigned* const used = seen + (experts + 31) / 32;
     __shared__ int distinct;
     if (!on->counting && !on->recording)
         return;
     for (int i = threadIdx.x; i < (experts + 31) / 32; i += blockDim.x)
         seen[i] = 0;
+    for (int i = threadIdx.x; i < experts; i += blockDim.x)
+        used[i] = 0;
     if (threadIdx.x == 0)
         distinct = 0;
     __syncthreads();
     for (int i = threadIdx.x; i < rows * k; i += blockDim.x) {
         const int id = ids[i / k * stride + i % k];
-        const unsigned bit = 1u << (id & 31);
-        if (id >= 0 && id < experts && !(atomicOr(seen + id / 32, bit) & bit))
-            atomicAdd(&distinct, 1);
+        if (id < 0 || id >= experts || atomicAdd(used + id, 1u) > 0)
+            continue;
+        atomicOr(seen + id / 32, 1u << (id & 31));
+        atomicAdd(&distinct, 1);
     }
     __syncthreads();
     if (on->recording)
         for (int i = threadIdx.x; i < (experts + 31) / 32; i += blockDim.x)
             record[i] |= seen[i];
+    if (on->counting)
+        for (int i = threadIdx.x; i < experts; i += blockDim.x)
+            if (used[i] > 0)
+                uses[i] += used[i];
     if (threadIdx.x == 0 && on->counting) {
         totals->routings += (int64_t) rows * (k + shared);
         totals->experts += distinct + shared;
@@ -531,8 +540,8 @@ __global__ void add_routing(const int32_t* ids, int rows, int k, int stride, int
 void count_routing(const int32_t* ids, int rows, int k, int stride, int layer, void* stream) {
     using namespace routing_detail;
     if (device && layer >= 0 && layer < layers)
-        add_routing<<<1, 256, get_words() * sizeof(unsigned), (cudaStream_t) stream>>>(
+        add_routing<<<1, 256, (get_words() + experts) * sizeof(unsigned), (cudaStream_t) stream>>>(
             ids, rows, k, stride, experts, shared, device + layer, get_switches(device),
-            get_record(device) + layer * get_words());
+            get_record(device) + layer * get_words(), get_uses(device) + layer * experts);
 }
 }  // namespace strata::kernels

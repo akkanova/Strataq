@@ -15,6 +15,9 @@ fork of [Basalt](https://github.com/jesdga95/basalt):
   ninfer's (Apache-2.0).
 - `src/common/kernels/prefill/moe_mxfp4_i8.cu`: a prompt's MXFP4 experts on int8 tensor cores, read where they are.
 
+The app's expert map (`app/src/ui/common/hex-glow.ts` and `HexMap.tsx`) follows the look and timing of the one in
+Basalt's console.
+
 MIT License
 
 Copyright (c) 2026 Jesús Gulfo

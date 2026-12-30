@@ -24,6 +24,19 @@ int main() {
                      (long long) experts, (long long) c.routings, (long long) c.experts);
         return false;
     };
+    /// Checks the uses of the picked experts of `layer` after `passes` passes, and that no other expert has any.
+    const auto expect_uses = [&](int layer, uint32_t passes) {
+        const volatile uint32_t* const uses = get_expert_uses() + layer * 512;
+        for (int e = 0; e < 512; ++e) {
+            const uint32_t expected = passes * (e == 31 || e == 400 ? 1 : e == 32 || e == 511 ? 2 : 0);
+            if (uses[e] != expected) {
+                std::fprintf(stderr, "routing_stats_test: layer %d expert %d: expected %u uses, got %u\n", layer, e,
+                             expected, uses[e]);
+                return false;
+            }
+        }
+        return true;
+    };
     const bool ok = device && gpu_copy(device, ids.data(), sizeof(ids)) &&
         cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess &&
         (count_routing(device, 2, 3, 4, 0, stream), expect("off", 0, 0)) &&
@@ -34,7 +47,8 @@ int main() {
         (count_routing(device, 2, 3, 4, 0, stream), cudaStreamEndCapture(stream, &graph) == cudaSuccess) &&
         cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0) == cudaSuccess &&
         (set_routing_counting(false), cudaGraphLaunch(exec, stream) == cudaSuccess) && expect("graph, off", 24, 15) &&
-        (set_routing_counting(true), cudaGraphLaunch(exec, stream) == cudaSuccess) && expect("graph, on", 32, 20);
+        (set_routing_counting(true), cudaGraphLaunch(exec, stream) == cudaSuccess) && expect("graph, on", 32, 20) &&
+        expect_uses(0, 3) && expect_uses(1, 1);
     if (ok)
         std::puts("routing_stats_test: passed");
     return ok ? 0 : 1;
