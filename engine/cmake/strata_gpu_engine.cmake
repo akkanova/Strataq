@@ -490,6 +490,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(glimmer_layer_compare tests/glimmer/layer_compare.cpp)
     target_include_directories(glimmer_layer_compare PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(glimmer_layer_compare PRIVATE strata_glimmer ${_strata_gpu_runtime_target})
+    # the layers on one GPU against the same on two, and a picture's rows against embeddings; needs a model
+    add_executable(glimmer_split_compare tests/glimmer/split_compare.cpp)
+    target_include_directories(glimmer_split_compare PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(glimmer_split_compare PRIVATE strata_glimmer ${_strata_gpu_runtime_target})
   endif()
 
   # DeepSeek-V4.1-Flash (src/models/deepseekv41, from Project Maya's maya-ds4, MIT, third_party/project-maya), whose

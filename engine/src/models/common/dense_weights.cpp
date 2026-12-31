@@ -198,4 +198,47 @@ uint64_t DenseWeights::reserve(uint64_t bytes) {
     return at;
 }
 
+bool LayeredWeights::hold_layers(int64_t lb, int64_t le, std::string& err) {
+    const int64_t end = (int64_t) layer_bytes_.size();   // (as a block: what place_end places)
+    const auto is_wanted = [&](int64_t block) { return block == end ? le == end : block >= lb && block < le; };
+    const auto release_layer = [&](int64_t block) {
+        release(block);
+        if (block == end)
+            return;
+        place_layer((size_t) block);   // (so that its shapes stay known)
+        forget_places();
+    };
+    std::vector<int64_t> loaded;
+    try {
+        for (int64_t block = 0; block <= end; ++block) {
+            if (!is_wanted(block) || holds(block))
+                continue;
+            if (block == end)
+                place_end();
+            else
+                place_layer((size_t) block);
+            fill(block);
+            loaded.push_back(block);
+        }
+    } catch (const std::exception& e) {
+        err = e.what();
+        std::for_each(loaded.begin(), loaded.end(), release_layer);
+        return false;
+    }
+    for (int64_t block = 0; block <= end; ++block)
+        if (!is_wanted(block) && holds(block))
+            release_layer(block);
+    return true;
+}
+
+void LayeredWeights::measure_layers(int64_t n) {
+    layer_bytes_.clear();
+    for (int64_t l = 0; l < n; ++l) {
+        place_layer((size_t) l);
+        layer_bytes_.push_back(forget_places());
+    }
+    place_end();
+    layer_bytes_.back() += forget_places();
+}
+
 }  // namespace strata::models

@@ -83,7 +83,7 @@ const EXAMPLE_TOKENS = 500_000;
 /** The families whose engines take the settings that strata-nemochonk and strata-glimmer do not have (yet). */
 const QWEN_AND_DEEPSEEK: ModelFamily[] = ['qwen', 'deepseek41'];
 /** The families whose models read pictures. */
-const WITH_PICTURES: ModelFamily[] = ['qwen', 'deepseek41', 'nemochonk'];
+const WITH_PICTURES: ModelFamily[] = ['qwen', 'deepseek41', 'nemochonk', 'glimmer'];
 /** The families whose models have experts. */
 const WITH_EXPERTS: ModelFamily[] = ['qwen', 'deepseek41', 'nemochonk'];
 /** The families whose engines have a drafter. */
@@ -190,9 +190,9 @@ export const SETTINGS: readonly SettingInfo[] = [
         min: 0,
         help: t('Graphics memory left free on each GPU for other programs and for the engine\'s buffers outside the '
             + 'pools. If the GPU pool size is too large to leave this reserve, you get a smaller pool than you asked '
-            + 'for. A change applies when a pool next grows. A Qwen or Mistral model\'s picture reader is a separate '
-            + 'program that starts with the first picture and takes graphics memory outside the pool; if it cannot '
-            + 'start on the GPU, it reads pictures on the CPU instead.', 'setting.vram-reserve-mib'),
+            + 'for. A change applies when a pool next grows. A Qwen, Mistral or Muse Glimmer model\'s picture reader '
+            + 'is a separate program that starts with the first picture and takes graphics memory outside the pool; '
+            + 'if it cannot start on the GPU, it reads pictures on the CPU instead.', 'setting.vram-reserve-mib'),
     },
     {
         flag: '--concurrent', live: true, label: t('Conversations at once'), kind: 'int', min: 1,
@@ -411,9 +411,10 @@ export const SETTINGS: readonly SettingInfo[] = [
     {
         flag: '--vision', label: t('Read pictures'), kind: 'switch', default: 'on',
         families: WITH_PICTURES,
-        help: t('Lets the model read pictures in messages; on unless set to off. A Qwen or Mistral model needs the '
-            + 'file of its picture reader (mmproj-....gguf) beside the model or in the folder above, and the picture '
-            + 'reader program (strata-vision) built. DeepSeek reads pictures itself, with the same file beside it.',
+        help: t('Lets the model read pictures in messages; on unless set to off. A Qwen, Mistral or Muse Glimmer model '
+            + 'needs the file of its picture reader (mmproj-....gguf) beside the model or in the folder above, and the '
+            + 'picture reader program (strata-vision) built. DeepSeek reads pictures itself, with the same file beside '
+            + 'it.',
             'setting.vision'),
     },
 ];

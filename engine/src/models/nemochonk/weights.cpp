@@ -27,12 +27,7 @@ bool Weights::open(const std::string& path, const std::string& drafter, std::str
             DenseWeights::open(drafter);
         layers_.resize(g.layers.size());   // (fill writes into it)
         experts_.resize(g.layers.size() + has_drafter_);
-        for (size_t l = 0; l < layers_.size(); ++l) {
-            place_layer(l);
-            layer_bytes_.push_back(forget_places());
-        }
-        place_end();
-        layer_bytes_.back() += forget_places();
+        measure_layers(g.n_layers());
         return true;
     } catch (const std::exception& e) {
         err = e.what();
@@ -40,45 +35,11 @@ bool Weights::open(const std::string& path, const std::string& drafter, std::str
     }
 }
 
-bool Weights::hold_layers(int64_t lb, int64_t le, std::string& err) {
-    const int64_t end = geometry_.n_layers();   // (as a block: what place_end places)
-    const auto is_wanted = [&](int64_t block) { return block == end ? le == end : block >= lb && block < le; };
-    const auto release_layer = [&](int64_t block) {
-        release(block);
-        if (block == end)
-            return;
-        layers_[(size_t) block] = {};
-        place_layer((size_t) block);   // (so that its shapes stay known)
-        forget_places();
-    };
-    std::vector<int64_t> loaded;
-    try {
-        for (int64_t block = 0; block <= end; ++block) {
-            if (!is_wanted(block) || holds(block))
-                continue;
-            if (block == end)
-                place_end();
-            else
-                place_layer((size_t) block);
-            fill(block);
-            loaded.push_back(block);
-        }
-    } catch (const std::exception& e) {
-        err = e.what();
-        std::for_each(loaded.begin(), loaded.end(), release_layer);
-        return false;
-    }
-    for (int64_t block = 0; block <= end; ++block)
-        if (!is_wanted(block) && holds(block))
-            release_layer(block);
-    return true;
-}
-
 void Weights::place_layer(size_t layer) {
     const Geometry& g = geometry_;
     const std::string p = "blk." + std::to_string(layer) + ".";
     const Layer kind = g.layers[layer];
-    LayerWeights& w = layers_[layer];
+    LayerWeights& w = layers_[layer] = {};
     place_residual(w.mixer, p, "hc_attn", "attn_norm.weight");
     if (kind.mixer == Mixer::Gdp)
         place_gdp(w.gdp, p);

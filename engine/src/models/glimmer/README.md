@@ -2,9 +2,18 @@
 
 The engine of Muse Glimmer 1.5 30B (GGUF architecture `muse-glimmer`). Headers: `engine/include/strata/models/glimmer/`.
 
-- `model.hpp` loads the model's weights and runs it on one GPU, which must hold all of them, with the steps in `kernels/`.
-- `paged_model.hpp` plugs the model into the shared paged engine; `strata-glimmer` (`engine/src/program/glimmer_main.cpp`)
-  is the program. It has no drafter and reads no pictures so far.
+- `model.hpp` loads the weights of some or all layers on one GPU and runs them with the steps in `kernels/`. The GPUs
+  must hold all of the model's weights together.
+- `paged_model.hpp` plugs the model into the shared paged engine, with a `Model` for each card of a layer split;
+  `strata-glimmer` (`engine/src/program/glimmer_main.cpp`) is the program. It has no drafter so far.
+
+The cards of a split take turns, so it gives room, not speed. `--layer-split auto` gives the fastest card the layers
+that fit there, and moves some to the others before a request whose conversation needs their room
+(`PagedEngine::fit_cut`). `engine/tests/glimmer/split_compare.cpp` checks with a real model that a split gives the same
+scores.
+
+A picture's rows from the picture reader take the place of the embeddings of its `<|patch|>` tokens, and are normalized
+like them.
 
 The model is *dense*: it has no experts, so every token reads all of its weights, and the engine's pools hold
 conversations only. One pass takes the tokens of several conversations, since a pass costs about the same for a few

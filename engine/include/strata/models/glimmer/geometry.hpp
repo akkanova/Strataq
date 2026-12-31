@@ -18,6 +18,9 @@ namespace strata::glimmer {
 /// llama.cpp's muse-glimmer.cpp fixes it too: the eps of the norms of the updates.
 inline constexpr float kUpdateEps = 1e-8f;
 
+/// The token `<|patch|>`, which a prompt has for each row of a picture.
+inline constexpr int64_t kImageToken = 200092;
+
 /// The defaults are Muse-Glimmer-1.5-30B's; the GGUF key each field is read from is named beside it.
 struct Geometry {
     int64_t n_embd = 6656;            ///< embedding_length
@@ -27,7 +30,7 @@ struct Geometry {
     int64_t n_head_kv = 2;            ///< attention.head_count_kv
     int64_t head_dim = 128;           ///< attention.key_length (= attention.value_length)
     int64_t window = 2048;            ///< attention.sliding_window: the tokens a windowed layer sees, with its own
-    double rope_base = 500000;        ///< rope.freq_base
+    double rope_base = 500000;        ///< rope.freq_base_swa, else rope.freq_base
     double rms_eps = 1e-5;            ///< attention.layer_norm_rms_epsilon
     double logit_scale = 0.1961161345243454;   ///< logit_scale
     double logit_cap = 20;            ///< final_logit_softcapping: the scores level off towards it

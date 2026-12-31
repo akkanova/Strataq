@@ -255,7 +255,7 @@ SplitPlan plan_layer_split(const SplitProblem& p, const char* log_prefix) {
         search();
     // ---- #1616: a card with one or two layers holds a handful of experts, and the prompt chunk of every card is
     // clamped to what the smallest pool can lend: look again among placements with at least kMinStageLayers per card.
-    const bool tiny = !is_filled && !best.empty() && rules::restriction_possible(L, ns) &&
+    const bool tiny = !is_filled && p.has_experts && !best.empty() && rules::restriction_possible(L, ns) &&
                       rules::has_tiny_stage(best, L);
     check_run = true;
     if (tiny) {
@@ -401,6 +401,10 @@ uint64_t LayerSizes::get_range_bytes(int64_t lb, int64_t le, int64_t conversatio
     return bytes;
 }
 
+bool LayerSizes::has_experts() const {
+    return std::any_of(expert.begin(), expert.end(), [](uint64_t bytes) { return bytes > 0; });
+}
+
 SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector<uint64_t>& pool_bytes,
                                       const std::vector<double>& layer_ms, const std::vector<double>& link_gbps,
                                       int64_t conversations, int64_t tokens) {
@@ -415,7 +419,49 @@ SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector
     p.room = [sizes, pool_bytes, conversations, tokens](int card, int64_t lb, int64_t le) {
         return (int64_t) pool_bytes[(size_t) card] - (int64_t) sizes.get_range_bytes(lb, le, conversations, tokens);
     };
+    // Experts that find no room make a placement slower.  A model without them would seem fastest with every layer on
+    // the fastest card, whether they fit there or not.
+    p.has_experts = sizes.has_experts();
+    if (!p.has_experts)
+        p.can_start = [](const std::vector<SplitFill>& cards) {
+            return std::all_of(cards.begin(), cards.end(), [](const SplitFill& c) { return c.room >= 0; });
+        };
     return p;
+}
+
+RoomyCut find_roomy_cut(const LayerSizes& sizes, const std::vector<int64_t>& cuts,
+                        const std::vector<GrowingPool>& pools, const std::vector<double>& layer_ms,
+                        const std::vector<double>& link_gbps, int64_t tokens, int64_t wanted, const char* log_prefix) {
+    const int64_t n_layers = (int64_t) sizes.dense.size();
+    const auto get_range = [&](const std::vector<int64_t>& at, size_t k) {
+        return std::pair{k == 0 ? 0 : at[k - 1], k < at.size() ? at[k] : n_layers};
+    };
+    const auto get_dense = [&](int64_t lb, int64_t le) { return lb < le ? sizes.get_range_bytes(lb, le, 0, 0) : 0; };
+    std::vector<uint64_t> memory;   // a card's weights give their place to others
+    for (size_t k = 0; k < pools.size(); ++k) {
+        const auto [lb, le] = get_range(cuts, k);
+        memory.push_back(get_dense(lb, le) + pools[k].largest - std::min(pools[k].largest, pools[k].slack));
+    }
+    for (const int64_t room : {std::max(wanted, tokens), tokens}) {
+        const SplitPlan plan =
+            plan_layer_split(make_paged_split_problem(sizes, memory, layer_ms, link_gbps, 1, room), log_prefix);
+        if (plan.cuts.empty() || plan.start_unchecked)
+            continue;
+        RoomyCut found{plan.cuts, {}};
+        for (size_t k = 0; k < pools.size(); ++k) {
+            const auto [old_lb, old_le] = get_range(cuts, k);
+            const auto [lb, le] = get_range(plan.cuts, k);
+            const uint64_t stays = get_dense(std::max(lb, old_lb), std::min(le, old_le));
+            const uint64_t gained = get_dense(lb, le) - stays, lost = get_dense(old_lb, old_le) - stays;
+            // the pool gives the gained weights their place, and gets that of the lost ones
+            const uint64_t state = sizes.get_range_bytes(lb, le, 1, room) - get_dense(lb, le);
+            const uint64_t needed = state + gained + pools[k].slack;
+            const uint64_t before = needed - std::min(needed, lost);
+            found.pools.push_back(std::max(pools[k].bytes, std::min(pools[k].largest, before)));
+        }
+        return found;
+    }
+    return {};
 }
 
 namespace {

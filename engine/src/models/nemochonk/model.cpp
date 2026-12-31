@@ -260,15 +260,7 @@ void Model::embed_tokens(const int32_t* tokens, int n, float* out, PictureRows p
     weights_.copy_embeddings(tokens, n, host_embeddings_);
     kernels::iq_embed_rows(weights_.get_embedding_type(), host_embeddings_on_gpu_, weights_.get_embedding_bytes(),
                            row_ids_, n, geometry().n_embd, out, stream_);
-    const size_t N = (size_t) geometry().n_embd;
-    for (int first = 0, end = 0; pictures && first < n; first = end) {
-        end = first + 1;
-        if (!pictures[first])
-            continue;
-        while (end < n && pictures[end] == pictures[end - 1] + N)   // (a picture's rows follow one another)
-            ++end;
-        copy_rows(out + (size_t) first * N, pictures[first], end - first);
-    }
+    models::copy_picture_rows(pictures, n, geometry().n_embd, out, stream_);
 }
 
 void Model::run_layer(const std::vector<Window>& windows, size_t layer) {

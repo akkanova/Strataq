@@ -58,7 +58,7 @@ const SHIPPED_PROFILES = ['expert-profile.bin', 'expert-profile-coder.bin', 'exp
 const PACKS_FOLDER = 'strataq-packs';
 
 /** GGUF files that belong to a model without being one: picture readers, drafters and DeepSeek's Engram tables. */
-const COMPANION_FILE = /^(mmproj|dspark|mtp)|engram/i;
+const COMPANION_FILE = /^(mmproj|dspark|dflash|mtp)|engram/i;
 
 /** Packs being made in this server, by folder. Two server processes that replace a pack at the same moment can still
  *  lose its LEARNED_PROFILE, which the engine then learns again. */

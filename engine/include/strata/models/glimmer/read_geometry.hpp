@@ -62,8 +62,12 @@ inline std::string read_geometry(const GgufFile& f, Geometry& g) {
             return prefix + number.key + " must be a positive number";
         *number.out = v->num();
     }
-    if (f.get(prefix + "rope.freq_base_swa"))
-        return prefix + "rope.freq_base_swa is set: this engine turns every layer's heads by one base";
+    // (only the windowed layers turn their heads, by a base of their own when the file has one)
+    if (const MetaValue* v = f.get(prefix + "rope.freq_base_swa")) {
+        if (!v->is_num() || !(v->num() > 0))
+            return prefix + "rope.freq_base_swa must be a positive number";
+        g.rope_base = v->num();
+    }
     if (f.get(prefix + "rope.scaling.type"))
         return prefix + "rope.scaling.type is set, which this engine does not have";
 

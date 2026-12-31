@@ -11,12 +11,13 @@ Layer 2: code that several model families share. Headers: `engine/include/strata
   its own. `cpu_lane_test.cpp` runs it end to end without a model. Other GPUs, its helpers, can answer the same
   requests with the experts they hold; the Qwen models' `LentWindow` does.
 - `empty_part.hpp`: a conversation's part on a GPU that runs no layers but lends experts.
-- `dense_weights.hpp`, `row_sampler.hpp` and `one_gpu_model.hpp`: what a simple engine needs besides its model's own
+- `dense_weights.hpp`, `row_sampler.hpp` and `text_model.hpp`: what a simple engine needs besides its model's own
   steps: loading the weights that every token uses (by layer, for a layer split), drawing a step's tokens, and the parts
-  of `PagedModel` that it has no use for. `strata-nemochonk` uses `TextModel`; `strata-glimmer` uses `OneGpuModel`,
-  which also leaves out the layer split.
+  of `PagedModel` that it has no use for. Mistral 5 Nano and Muse Glimmer use them.
+- `hand_offs.hpp`: the page-locked memory through which each card of their layer splits hands its result to the next.
 - `prompt_images.hpp`: reads the file in which the picture reader's rows arrive, and finds each row's place in the
-  prompt. The Qwen models and Mistral 5 Nano use it.
+  prompt. The Qwen models, Mistral 5 Nano and Muse Glimmer use it. In Mistral 5 Nano and
+  Muse Glimmer, `picture_rows.hpp` then puts the rows in the place of the tokens' embeddings.
 - `kernels/attend_cells.cuh`: the attention of Mistral 5 Nano and Muse Glimmer, whose query heads share one or two key
   and value heads.
 - `kernels/`: the kernels that Qwen3.6 and Qwen3.8 both use (the GDN step, the MoE router and combine), the S2

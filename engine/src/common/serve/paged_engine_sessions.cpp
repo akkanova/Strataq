@@ -547,7 +547,12 @@ bool PagedEngine::pause(Held& h, std::string& err, bool ram_only) {
     while (p.bytes <= budget && get_paused_bytes(true) + p.bytes > budget)
         if (!move_down())
             break;
-    const bool in_ram = get_paused_bytes(true) + p.bytes <= budget && ram.grow_conversation(p.serial, tokens).empty();
+    const auto take_ram = [&] {
+        return get_paused_bytes(true) + p.bytes <= budget && ram.grow_conversation(p.serial, tokens).empty();
+    };
+    bool in_ram = take_ram();
+    while (!in_ram && ram_only && move_down())   // (the SSD can take the ones paused before)
+        in_ram = take_ram();
     if (in_ram) {
         ram.set_conversation_label(p.serial, "Paused conversation " + std::to_string(p.serial));
         ram.set_paused(p.serial, true);

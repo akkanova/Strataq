@@ -518,6 +518,49 @@ std::vector<int64_t> PagedEngine::plan_cut() const {
     return plan.cuts.empty() || plan.start_unchecked ? get_cut() : plan.cuts;
 }
 
+void PagedEngine::fit_cut(int64_t tokens) {
+    using namespace strata::core;
+    if (cards_.size() < 2 || facts_.n_expert > 0 || facts_.layer_split != "auto")
+        return;
+    for (const std::unique_ptr<Held>& h : held_)
+        if (h->decoding)
+            tokens += (int64_t) h->gpu_tokens.get_used();
+    if (std::all_of(cards_.begin(), cards_.end(), [&](const PagedCard& card) {
+            const PagePool& pool = card.experts.pool();
+            return pool.pages_for(tokens) * pool.page_bytes() <= pool.report().total.bytes;
+        }))
+        return;
+    std::vector<GrowingPool> pools;
+    std::vector<double> layer_ms, links;
+    for (const PagedCard& card : cards_) {
+        const PagePool& pool = card.experts.pool();
+        const uint64_t now = pool.report().total.bytes, largest = get_largest_gpu(card, settings_.vram_reserve_mib);
+        const auto sharing = std::count_if(cards_.begin(), cards_.end(), [&](const PagedCard& c) {
+            return c.dev == card.dev;   // (they share the GPU's free memory)
+        });
+        const bool can_grow = settings_.get_gpu_mib(card.index) < 0 && largest > now;
+        pools.push_back({now, can_grow ? now + (largest - now) / (uint64_t) sharing : now,
+                         pool.chunk_bytes() + (uint64_t) facts_.n_layers * pool.page_bytes()});
+        layer_ms.push_back(card.layer_ms);
+        links.push_back(card.link.to_gbps);
+    }
+    // Room for twice as many tokens keeps a growing chat from moving the cut at every message.
+    const RoomyCut found =
+        find_roomy_cut(model_.get_layer_sizes(cards_[0].experts.pool().page_bytes()), get_cut(), pools, layer_ms, links,
+                       tokens, std::min(2 * tokens, settings_.tokens_max), (facts_.name + ": the layer cut: ").c_str());
+    if (found.cuts.empty())
+        return;
+    while (Held* h = find_idle(nullptr))   // (to the RAM or the SSD; move_cut takes the RAM only)
+        pause_or_forget(*h);
+    std::string err;
+    for (PagedCard& card : cards_)
+        if (found.pools[card.index] > pools[card.index].bytes &&
+            !(err = resize_gpu(card, found.pools[card.index])).empty())
+            say("warning: %s's pool could not grow for a long conversation: %s\n", card.id.c_str(), err.c_str());
+    if (found.cuts != get_cut() && !move_cut(found.cuts, err))
+        say("warning: the layer cut could not move for a long conversation: %s\n", err.c_str());
+}
+
 bool PagedEngine::move_cut(const std::vector<int64_t>& cut, std::string& err) {
     using namespace strata::core;
     const Clock::time_point t0 = Clock::now();

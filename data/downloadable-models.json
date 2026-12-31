@@ -1050,7 +1050,7 @@
       "id": "Muse-Glimmer-1.5-30B",
       "title": "Muse Glimmer 1.5 30B",
       "arch": "muse-glimmer",
-      "about": "Meta's model for agent work and code. It reads all of its weights for every token, so it writes more slowly than a mixture-of-experts model of its size, and it must fit in the graphics card's memory. Strataq cannot read pictures with it yet.",
+      "about": "Meta's model for agent work and code. It reads all of its weights for every token, so it writes more slowly than a mixture-of-experts model of its size, and it must fit in the memory of your graphics cards.",
       "packs": [
         {
           "id": "UD-Q4_K_XL",
@@ -1064,6 +1064,22 @@
               "path": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
               "size": 15686273120,
               "sha256": "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"
+            }
+          ]
+        }
+      ],
+      "addons": [
+        {
+          "kind": "pictures",
+          "title": "Picture reader",
+          "about": "Lets the model read pictures.",
+          "files": [
+            {
+              "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+              "revision": "3fd47b689ebdc2e160b537717cae869a85e1811a",
+              "path": "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+              "size": 2055298080,
+              "sha256": "c4710bf65bd1434e801932207a8912944b0b00153c748949fd76b266f7e5eb48"
             }
           ]
         }

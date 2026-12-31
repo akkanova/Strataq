@@ -244,7 +244,7 @@ describe('model configurations', () => {
         const folder = path.join(scratch, 'find-model');
         await mkdir(folder);
         for (const name of ['M-00001-of-00002.gguf', 'M-00002-of-00002.gguf', 'mmproj-M.gguf', 'dspark-M.gguf',
-            'M-Engram-IQ4_NL.gguf'])
+            'dflash-M.gguf', 'M-Engram-IQ4_NL.gguf'])
             await writeFile(path.join(folder, name), '');
         expect(await findModelFile(folder)).toBe(path.join(folder, 'M-00001-of-00002.gguf'));
         await writeFile(path.join(folder, 'Other.gguf'), '');
@@ -289,6 +289,19 @@ describe('model configurations', () => {
         await writeFile(path.join(folder, 'mmproj-BF16.gguf'), makeGguf([['general.architecture', 'clip'],
             ['clip.has_vision_encoder', true], ['clip.vision.projection_dim', 32]], []));
         expect(await findAddon(model, 'nemochonk', 'pictures')).toBe(path.join(folder, 'mmproj-BF16.gguf'));
+    });
+
+    it("find Muse Glimmer's picture reader beside the model, but no drafter, which its engine lacks", async () => {
+        const folder = path.join(scratch, 'glimmer-addons'), model = path.join(folder, 'G.gguf');
+        await mkdir(folder);
+        await writeFile(model, makeGguf([['general.architecture', 'muse-glimmer'],
+            ['muse-glimmer.embedding_length', 32]], []));
+        await writeFile(path.join(folder, 'dflash-G.gguf'), makeGguf([['general.architecture', 'dflash']], []));
+        expect(await findAddon(model, 'muse-glimmer', 'pictures')).toBeUndefined();
+        await writeFile(path.join(folder, 'mmproj-G.gguf'), makeGguf([['general.architecture', 'clip'],
+            ['clip.has_vision_encoder', true], ['clip.vision.projection_dim', 32]], []));
+        expect(await findAddon(model, 'muse-glimmer', 'pictures')).toBe(path.join(folder, 'mmproj-G.gguf'));
+        expect(await findAddon(model, 'muse-glimmer', 'drafter')).toBeUndefined();
     });
 
     it("find a Qwen3.8 drafter beside the model by its header, whatever its name", async () => {

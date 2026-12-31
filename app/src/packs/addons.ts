@@ -17,10 +17,10 @@ export async function findAddon(modelFile: string, arch: string, kind: DownloadA
             const files = await findDeepSeekFiles(modelFile);
             return kind === 'pictures' ? files.mmproj : files.dspark;
         }
-        if (arch === 'muse-glimmer')   // (its engine has neither a drafter nor a picture reader yet)
-            return undefined;
         if (kind === 'pictures')
             return await findPictureReaderWeights(modelFile);
+        if (arch === 'muse-glimmer')   // (its engine has no drafter yet)
+            return undefined;
         if (arch === 'nemochonk')
             return await findMistralDrafterFile(modelFile);
         const drafter = await findDrafterSource(modelFile, arch);

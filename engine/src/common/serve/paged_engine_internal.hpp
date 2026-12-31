@@ -257,6 +257,12 @@ private:
     /// (PagedModelFacts::layer_split) or no other can run (the model cannot run a card's layers:
     /// PagedModel::can_run_layers).
     std::vector<int64_t> plan_cut() const;
+    /// Moves the layer cut before a new request whose conversation would not fit in the pools under today's: one of
+    /// `tokens` tokens beside those that decode.  The pools grow as far as it needs, except where --gpu-mib set their
+    /// size.  Only for a model without experts under --layer-split auto: other models' pools hold experts, which make
+    /// room.  When no cut has the room either, all stays as it is, and make_room says what is missing.  A conversation
+    /// that outgrows its room while it decodes does not move the cut.
+    void fit_cut(int64_t tokens);
     /// Moves the layer cut to `cut` between two steps: every conversation is paused into the RAM's pool, each card
     /// takes its new layers (the pool's layout for them, the conversations' state and the model's side of the card)
     /// and drops the experts of the layers it gave up, and the decoding conversations come back.  The adaptive tier

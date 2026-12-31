@@ -101,4 +101,26 @@ private:
     bool has_converted_ = false;
 };
 
+/// The weights of a model whose layers are each a block, so that a GPU can hold those of some layers only.
+class LayeredWeights : public DenseWeights {
+public:
+    /// Makes the current GPU hold the weights of layers [lb, le) and of no others; with the last layer go those of the
+    /// model's end.  It loads before it releases: when that fails (false, and `err`), it holds what it held before.
+    bool hold_layers(int64_t lb, int64_t le, std::string& err);
+    /// Gets the bytes of each layer's weights on a GPU, the last layer's with those of the model's end.
+    const std::vector<uint64_t>& get_layer_bytes() const { return layer_bytes_; }
+
+protected:
+    /// Notes the size of each of the model's `n` layers, whose tensors it finds; to call before hold_layers.
+    void measure_layers(int64_t n);
+
+private:
+    /// Gives the tensors of layer `layer` places, and forgets where they were.
+    virtual void place_layer(size_t layer) = 0;
+    /// Gives places to what goes with the last layer, such as the head.
+    virtual void place_end() = 0;
+
+    std::vector<uint64_t> layer_bytes_;
+};
+
 }  // namespace strata::models

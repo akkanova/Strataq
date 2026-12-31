@@ -48,7 +48,7 @@ public:
     Comparison(const std::string& model, const std::vector<int32_t>& tokens, std::string reference, int step)
         : tokens_(tokens), dir_(std::move(reference)), step_((size_t) step) {
         std::string err;
-        if (!model_.load(model, step, err)) {
+        if (!model_.open(model, err) || !model_.load(0, model_.geometry().n_layers(), step, 0, err)) {
             std::fprintf(stderr, "error: %s\n", err.c_str());
             std::exit(1);
         }

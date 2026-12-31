@@ -1,8 +1,8 @@
 /**
- *  Reading the pictures of a loaded model's chat requests. Qwen and Mistral models get each picture's rows from the
- *  picture reader (engine/picture-reader.ts); DeepSeek V4.1's engine reads the pixels itself with its own vision
- *  tower, so the server only decodes and resizes them. Either way the pictures reach the engine in the file that
- *  the `generate` command names (`pictures=`, docs/contracts/protocol.md), which is deleted after the request.
+ *  Reading the pictures of a loaded model's chat requests. Qwen, Mistral and Muse Glimmer models get each picture's
+ *  rows from the picture reader (engine/picture-reader.ts); DeepSeek V4.1's engine reads the pixels itself with its
+ *  own vision tower, so the server only decodes and resizes them. Either way the pictures reach the engine in the file
+ *  that the `generate` command names (`pictures=`, docs/contracts/protocol.md), which is deleted after the request.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -11,7 +11,7 @@ import path from 'node:path';
 
 import {
     expandPictureTokens, fitDeepSeekSize, formatDeepSeekPictureFile, getDeepSeekSpanLength, getReaderPicture,
-    getRgbPicture, PICTURE_PLACEHOLDERS, type DeepSeekPictureShape, type RgbPicture,
+    getRgbPicture, PICTURE_PLACEHOLDERS, type DeepSeekPictureShape, type PictureTokens, type RgbPicture,
 } from '../chat/pictures.ts';
 import { type Tokenizer } from '../chat/tokenizer.ts';
 import { type PictureSetup } from '../engine/launch.ts';
@@ -60,28 +60,25 @@ export async function startPictures(setup: PictureSetup, tokenizer: Pick<Tokeniz
     });
 }
 
-/** The tokens that stand for a picture in the prompts of a model that uses the picture reader. */
-interface PictureTokens {
-    /** The placeholder that the chat template writes, which the prompt has once for each of the picture's rows. */
-    pad: number;
-    /** The token after a picture's run, if the chat template leaves it out. */
-    end?: number;
-}
-
-/** Finds Qwen's or Mistral's picture tokens. Mistral's reader puts the embedding of [IMG_BREAK] after each line of a
- *  picture itself, so the prompt has [IMG] there too. */
+/** Finds the picture tokens of a model that uses the picture reader: Qwen's, Mistral's or Muse Glimmer's. Mistral's
+ *  reader puts the embedding of [IMG_BREAK] after each line of a picture itself, so the prompt has [IMG] there too. */
 function findPictureTokens(tokenizer: Pick<Tokenizer, 'findId'>): PictureTokens {
-    const [qwen, mistral, end] = [PICTURE_PLACEHOLDERS.qwen!, PICTURE_PLACEHOLDERS.nemochonk!, '[IMG_END]']
-        .map(t => tokenizer.findId(t));
+    const find = (token: string) => tokenizer.findId(token);
+    const qwen = find(PICTURE_PLACEHOLDERS.qwen!);
     if (qwen !== undefined)
         return { pad: qwen };
-    if (mistral !== undefined && end !== undefined)
-        return { pad: mistral, end };
-    throw new Error('The tokenizer has no picture tokens (<|image_pad|>, or [IMG] and [IMG_END]).');
+    const [mistral, mistralEnd] = [find(PICTURE_PLACEHOLDERS.nemochonk!), find('[IMG_END]')];
+    if (mistral !== undefined && mistralEnd !== undefined)
+        return { pad: mistral, end: mistralEnd };
+    const [glimmer, start, end] = [find(PICTURE_PLACEHOLDERS.glimmer!), find('<|image_start|>'), find('<|image_end|>')];
+    if (glimmer !== undefined && start !== undefined && end !== undefined)
+        return { pad: glimmer, start, end };
+    throw new Error('The tokenizer has no picture tokens (<|image_pad|>, [IMG] and [IMG_END], or <|patch|>, '
+        + '<|image_start|> and <|image_end|>).');
 }
 
-/** Reads a Qwen or Mistral model's pictures with the picture reader, which starts with the first picture (so that a
- *  model that is sent none has no reader in memory) and then keeps running. */
+/** Reads a Qwen, Mistral or Muse Glimmer model's pictures with the picture reader, which starts with the first picture
+ *  (so that a model that is sent none has no reader in memory) and then keeps running. */
 class ReaderPictures implements PictureInput<EncodedPicture> {
     private reader?: Promise<PictureReader>;
     /** True once `stop` was called: a picture still being decoded then does not start the reader. */
@@ -107,9 +104,8 @@ class ReaderPictures implements PictureInput<EncodedPicture> {
     }
 
     async build(ids: readonly number[], pictures: readonly EncodedPicture[]) {
-        const { pad, end } = this.tokens;
         return {
-            ids: expandPictureTokens(ids, pad, pictures.map(p => p.tokens), end).ids,
+            ids: expandPictureTokens(ids, this.tokens, pictures.map(p => p.tokens)).ids,
             file: await writeRequestFile(this.folder, '.sve', pictures.map(p => p.record)),
             keys: { img_keys: pictures.map(p => p.key).join(',') },
         };
@@ -137,7 +133,7 @@ class DeepSeekPictures implements PictureInput<RgbPicture & { tokens: number }> 
     }
 
     async build(ids: readonly number[], pictures: readonly (RgbPicture & { tokens: number })[]) {
-        const { ids: out, starts } = expandPictureTokens(ids, this.imageToken, pictures.map(p => p.tokens));
+        const { ids: out, starts } = expandPictureTokens(ids, { pad: this.imageToken }, pictures.map(p => p.tokens));
         const file = formatDeepSeekPictureFile(pictures.map((p, i) => ({ ...p, start: starts[i] })));
         return { ids: out, file: await writeRequestFile(this.folder, '.dsi', [file]), keys: {} };
     }
