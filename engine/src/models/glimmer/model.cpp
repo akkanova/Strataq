@@ -171,8 +171,12 @@ void Model::run_attention(const std::vector<Window>& windows, size_t layer) {
         const bool is_windowed = g.is_windowed[layer];
         prepare_attention(wide_ + at * kAttentionInputs, w.q_norm, w.k_norm, (float) g.rms_eps,
                           is_windowed ? angles_ + at * kHeadDim : nullptr, kv, c.first, q, c.n, stream_);
-        attend(kv, is_windowed ? g.window : INT64_MAX, c.first, q, attended_ + at * kAttentionWidth, c.n,
-               attend_scratch_, stream_);
+        const int64_t window = is_windowed ? g.window : INT64_MAX;
+        float* const out = attended_ + at * kAttentionWidth;
+        if (is_prompt(n_) && has_attend_prompt())
+            attend_prompt(kv, window, c.first, q, out, c.n, stream_);
+        else
+            attend(kv, window, c.first, q, out, c.n, attend_scratch_, stream_);
         at += (size_t) c.n;
     }
     multiply(w.attention_gate, x_, inner_, n_);   // (the queries are read)
@@ -205,7 +209,7 @@ const float* Model::compute_logits(int token, int n) {
 }
 
 void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
-    if (n > kStepTokens) {
+    if (is_prompt(n)) {
         kernels::f32_to_f16_bulk(x, x_f16_, (int64_t) n * m.n_in, stream_);
         prompt_products_.native(x_f16_, m.type, m.rows, y, n, m.n_out, m.n_in);
         return;

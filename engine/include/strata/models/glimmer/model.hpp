@@ -113,6 +113,8 @@ private:
     void embed(const int32_t* tokens, PictureRows pictures);
     /// Queues a copy of the residual of the run's tokens.
     bool copy_residual(float* to, const float* from);
+    /// Tells whether the run is a prompt's, which takes the kernels for many tokens.
+    static bool is_prompt(int n_tok) { return n_tok > kStepTokens; }
     void run_attention(const std::vector<Window>& windows, size_t layer);
     void run_feed_forward(const LayerWeights& w);
     /// y = m * x for the run's tokens.

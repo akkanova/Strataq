@@ -34,12 +34,13 @@ using serve::PagedSettings;
 const std::string kProgram = "strata-glimmer";
 constexpr uint64_t kPageBytes = 256 << 10;      ///< of the pools: 256 tokens of a layer
 constexpr uint64_t kRamHeadroom = 8ull << 30;   ///< the RAM that the RAM's pool leaves free at its largest
+constexpr int kShortPiece = 512;                ///< of a prompt, in tokens, while other conversations wait for it
 constexpr int64_t kRewindStep = 64;             ///< tokens between the positions a conversation offers to go back to
 
 struct ProgramOptions {
     std::string model;
     int64_t context = 32768;       ///< --max-context
-    int prompt_tokens = 512;       ///< --prefill-chunk: the tokens of a prompt that the GPU reads at a time
+    int prompt_tokens = 0;         ///< --prefill-chunk: the tokens of a prompt that the GPU reads at a time; 0: auto
     std::vector<int64_t> end_tokens{200001, 200008};   ///< --eos-ids; default: the end of the text and of a turn
     int batch = 0;                 ///< --batch
     serve::SplitOptions split;
@@ -230,7 +231,9 @@ public:
 
     // ---- the prompt and the step
 
-    int64_t get_prompt_chunk(int64_t, bool) const override { return o_.prompt_tokens; }
+    int64_t get_prompt_chunk(int64_t, bool alone) const override {
+        return alone ? o_.prompt_tokens : std::min(o_.prompt_tokens, kShortPiece);
+    }
     bool read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n, bool,
                      const PromptControl& control, int64_t& took, std::string& err) override;
     bool run_rows(const std::vector<spec::StepRow>& rows, std::vector<int32_t>& picks, std::string& err) override;
@@ -366,7 +369,8 @@ int read_options(int argc, char** argv, ProgramOptions& o) {
         else if (a == "--max-context")
             o.context = std::atoll(v.c_str());
         else if (a == "--prefill-chunk")
-            o.prompt_tokens = std::clamp(std::atoi(v.c_str()), kStepTokens, 4096);
+            o.prompt_tokens = v == "0" || v.starts_with("auto") ? 0 :
+                              std::clamp(std::atoi(v.c_str()), kStepTokens, 4096);
         else if (a == "--batch")
             o.batch = std::max(0, std::atoi(v.c_str()));
         else if (a == "--layer-split")
@@ -383,6 +387,27 @@ int read_options(int argc, char** argv, ProgramOptions& o) {
 
 /// Gets about what a GPU's work buffers for prompts of `tokens` tokens at a time take, the kernel libraries among them.
 uint64_t get_buffer_bytes(int tokens) { return (uint64_t) tokens * (400ull << 10) + (400ull << 20); }
+
+/// Chooses how many tokens of a prompt the GPUs read at a time.  Each piece unpacks the weights anew: on an RTX 3080
+/// pieces of 2048 were read 26% faster than those of 512, and larger ones no faster.  They take 0.5 GiB more, so the
+/// GPUs must have room for a conversation of kRoomyTokens tokens (or `context`, if less) beside that.  Cards without
+/// attend_prompt, where nobody measured it and a piece takes longer, keep 512.
+int choose_prompt_tokens(const std::vector<int>& devices, const Weights& weights, uint64_t reserve, int64_t context) {
+    constexpr int kLongPiece = 2048;
+    constexpr int64_t kRoomyTokens = 32768;
+    const std::vector<uint64_t>& layers = weights.get_layer_bytes();
+    uint64_t room = 0, needed = (uint64_t) std::min(context, kRoomyTokens) * layers.size() * kCellBytes;
+    for (const uint64_t bytes : layers)
+        needed += bytes;
+    for (const int device : devices) {
+        const core::OnDevice on(device);
+        if (!has_attend_prompt())
+            return kShortPiece;
+        room += serve::get_gpu_room(device, reserve + get_buffer_bytes(kLongPiece)) /
+                (uint64_t) std::count(devices.begin(), devices.end(), device);
+    }
+    return room >= needed ? kLongPiece : kShortPiece;
+}
 
 /// Opens the card's page pool for the conversations of the layers of its model `m`.
 bool open_card_pool(const PagedGlimmer& model, const Model& m, const PagedSettings& s, PagedCard& card,
@@ -441,6 +466,8 @@ int run_paged_engine(int argc, char** argv) {
         if (!models.emplace_back().open(o.model, err))
             return fail(err);
     const Weights& weights = models[0].weights();
+    if (o.prompt_tokens == 0)
+        o.prompt_tokens = choose_prompt_tokens(stages.devices, weights, settings.get_vram_reserve_bytes(), o.context);
     if (is_split) {
         const uint64_t keep = settings.get_vram_reserve_bytes() + get_buffer_bytes(o.prompt_tokens);
         err = serve::fill_split_cuts(stages, settings, keep, get_split_sizes(weights), {}, kProgram);

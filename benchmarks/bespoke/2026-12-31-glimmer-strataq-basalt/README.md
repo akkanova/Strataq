@@ -17,7 +17,8 @@ The PC has an RTX 3080 (20 GB, PCIe 4.0 x16), an RTX 3060 (12 GB, PCIe 3.0 x4), 
 | Basalt without its drafter | 33.3 | 31.7 | 31.8 | 1,723 | 1,854 | 1,896 |
 | Basalt with its drafter | 68.0 | 302 | 52.3 | 1,621 | 1,719 | 1,763 |
 
-Strataq reads more slowly the longer the prompt is, and Basalt does not. Why was not measured.
+Strataq read more slowly the longer the prompt was, and Basalt did not. The cause was Strataq's attention. The next
+commit moved it to tensor cores, and the RTX 3080 alone then read the three sizes at 760, 834 and 845.
 
 ## What to keep in mind
 

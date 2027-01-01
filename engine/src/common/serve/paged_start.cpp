@@ -492,6 +492,9 @@ int run_paged_main(const char* program, int (*run)(int, char**), int argc, char*
 #endif
                              "Close other programs, or ask for smaller pools (--gpu-mib, --ram-mib)\n", program);
         return 1;
+    } catch (const std::exception& e) {   // (such as no usable GPU)
+        std::fprintf(stderr, "error: %s: %s\n", program, e.what());
+        return 1;
     }
 }
 

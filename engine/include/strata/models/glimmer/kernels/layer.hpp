@@ -39,6 +39,12 @@ void attend(const models::KvRows& kv, int64_t window, int64_t first, const float
             void* scratch, void* stream);
 /// Gets the size of attend's `scratch` for calls of any number of tokens up to `max_tokens`.
 size_t get_attend_scratch_bytes(int max_tokens);
+/// Tells whether the current GPU has attend_prompt: an NVIDIA card of compute capability 8.0 or newer (RTX 30 on).
+bool has_attend_prompt();
+/// The same as attend for many tokens, which share the reading of their cells.  It rounds the queries and the weights
+/// to FP16.  How the tokens are cut into calls does not change a bit of the results either, while the cells are finite.
+void attend_prompt(const models::KvRows& kv, int64_t window, int64_t first, const float* q, float* out, int n_tok,
+                   void* stream);
 
 /// x *= sigmoid(gate), for the attention's output `x` and the gate, both [n_tok][kAttentionWidth].
 void apply_gate(float* x, const float* gate, int n_tok, void* stream);

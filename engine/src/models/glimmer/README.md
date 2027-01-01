@@ -19,6 +19,10 @@ The model is *dense*: it has no experts, so every token reads all of its weights
 conversations only. One pass takes the tokens of several conversations, since a pass costs about the same for a few
 tokens as for one.
 
+A prompt is read in pieces of up to 2048 tokens. On NVIDIA cards with the tensor cores for it, `attend_prompt` (in
+`kernels/cuda/attend_prompt.cu`) lets eight tokens share the reading of their cells; `attend` does a token at a time.
+`engine/tests/glimmer/prompt_bench.cpp` shows where the time goes. On an RTX 3080, 85% of it is now the matrix products.
+
 Every layer keeps the keys and values of all tokens (52 KiB a token), although three of four layers read only the last
 2048. So a conversation can go back to any token without restore points.
 

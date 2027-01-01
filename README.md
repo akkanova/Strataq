@@ -341,11 +341,11 @@ Speed with 4-bit files, in tokens per second:
 
 | PC | One conversation | Two, in total | Reading a prompt |
 |---|---:|---:|---:|
-| RTX 3080 (20 GB) | 36 | 56 | 525 |
-| RTX 3080 and RTX 3060 (12 GB), automatic split | 34 | 56 | 497 |
+| RTX 3080 (20 GB) | 36 | 56 | 820-847 |
+| RTX 3080 and RTX 3060 (12 GB), automatic split | 34 | 56 | 861 |
 | Strix Halo (AMD) | 12.4 | not measured | 240 |
 
-The RTX PC ran nokeep's `INT4-Q4_K` file, with a prompt of 6,900 tokens; the Strix Halo PC ran Unsloth's
+The RTX PC ran nokeep's `INT4-Q4_K` file, with prompts of 6,200 to 6,300 tokens; the Strix Halo PC ran Unsloth's
 `UD-Q4_K_XL`. Other quantizations are untested. Some do not load: Strataq needs a layer's query, key and value
 weights in one format.
 
@@ -354,8 +354,8 @@ The fastest card gets the layers that fit there. When a conversation grows too l
 the other card, which took 0.9 s on that PC. The layers stay there until the model is loaded again, and until then it
 writes more slowly. Layers move between messages only, not during an answer.
 
-Very long texts take long to read: 94,200 tokens took 9 minutes on those two cards. The next message in the same chat
-was answered after 2.5 s. The model wrote about 21 tokens per second there.
+A text of 94,200 tokens took 2.4 minutes to read on those two cards. The next message in the same chat was answered
+after 2.1 s. The model wrote 22 tokens per second there.
 
 ### DeepSeek V4.1-Flash 1017
 
