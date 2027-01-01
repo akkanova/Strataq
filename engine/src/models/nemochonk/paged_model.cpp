@@ -16,9 +16,9 @@
 #include "strata/core/gpu_defaults.hpp"
 #include "strata/models/common/adapt_decay.hpp"
 #include "strata/models/common/empty_part.hpp"
-#include "strata/models/common/one_gpu_model.hpp"
-#include "strata/models/common/prompt_images.hpp"
+#include "strata/models/common/hand_offs.hpp"
 #include "strata/models/common/read_number_tokens.hpp"
+#include "strata/models/common/text_model.hpp"
 #include "strata/models/nemochonk/conversation_state.hpp"
 #include "strata/models/nemochonk/model.hpp"
 
@@ -269,7 +269,8 @@ public:
     PagedNemoChonk(std::deque<Model>& models, const std::vector<int64_t>& cuts, std::deque<LentExperts>& lent,
                    CpuExperts& cpu, core::RamExperts& ram, bool cpu_takes_ram, PagedCards& cards,
                    const ProgramOptions& o, bool drafting)
-        : TextModel(models[0].geometry().n_vocab, kWindowTokens), models_(models), m_(models.back()), lent_(lent),
+        : TextModel(models[0].geometry().n_vocab, kWindowTokens, kImageToken, models[0].geometry().n_embd),
+          models_(models), m_(models.back()), lent_(lent),
           cpu_(cpu), ram_(ram), cpu_takes_ram_(cpu_takes_ram), cards_(cards), o_(o),
           whole_(describe_layers(0, m_.geometry().n_layers())), sessions_(models.size()), drafting_(drafting) {
         const Geometry& g = m_.geometry();
@@ -334,18 +335,9 @@ public:
     /// Makes the page-locked memory for the copies of the recurrent state that a prompt's run needs, and that through
     /// which each card hands the residual to the next one; false without room.
     bool make_host_buffers() {
-        void* unused = nullptr;
-        state_copies_.reset((float*) core::gpu_host_alloc_mapped((kPointsInRun + 1) * whole_.recurrent_bytes, &unused));
-        if (!state_copies_)
-            return false;
-        const size_t floats = (size_t) std::max(o_.prompt_tokens, kWindowTokens) * (size_t) m_.get_hand_off_floats();
-        for (size_t k = 1; k < models_.size(); ++k) {
-            void* on_gpu = nullptr;
-            hand_offs_.emplace_back((float*) core::gpu_host_alloc_mapped(floats * sizeof(float), &on_gpu));
-            if (!hand_offs_.back())
-                return false;
-        }
-        return true;
+        state_copies_ = models::make_host_floats((kPointsInRun + 1) * whole_.recurrent_bytes / sizeof(float));
+        const size_t tokens = (size_t) std::max(o_.prompt_tokens, kWindowTokens);
+        return state_copies_ && hand_offs_.init(models_.size(), tokens * (size_t) m_.get_hand_off_floats());
     }
     const Weights& get_weights() const { return m_.weights(); }
     /// Gets the regions of a conversation in the RAM's pool: every layer's, whatever the layer cut is.
@@ -490,8 +482,6 @@ public:
         return change_parts(parts, [&](Part& p) { return p.go_back(tokens, err); });
     }
     void forget_drafts(int) override {}   // (its state is in the pages)
-    bool prepare_images(const serve::Command& request, const std::vector<int64_t>& ids,
-                        std::vector<core::ConversationImageKey>& images, std::string& err) override;
 
     // ---- the prompt and the step
 
@@ -540,10 +530,6 @@ public:
     }
 
 private:
-    struct FreeHost {
-        void operator()(float* p) const { core::gpu_host_free(p); }
-    };
-
     ConversationRegions describe_layers(int64_t lb, int64_t le) const {
         return describe_conversation(m_.geometry(), lb, le, get_weights().drafter() != nullptr);
     }
@@ -592,19 +578,16 @@ private:
     const ProgramOptions o_;
     const ConversationRegions whole_;            ///< of one GPU that runs every layer
     std::vector<ConversationRegions> regions_;   ///< per model; the conversations' parts refer to them
-    std::vector<std::unique_ptr<float, FreeHost>> hand_offs_;   ///< from each card to the next
+    models::HandOffs hand_offs_;
     /// While a prompt's run reads: the conversation's recurrent state before it, then those at its restore points
     /// (get_state_copy).
-    std::unique_ptr<float, FreeHost> state_copies_;
+    models::HostFloats state_copies_;
     int lent_tokens_ = 0;                        ///< of a run, in the memory that lay_out_prompt gave
     std::vector<std::vector<Part*>> sessions_;   ///< per model, then per session
     bool drafting_;                              ///< whether the last card's pool should hold the drafter's experts
     std::vector<int32_t> residency_;
     std::vector<float> usage_;
     std::vector<int32_t> routes_;   ///< copy_window_routes' of the last step
-    // prepare_images' of the last request, whose prompt is the one that is read
-    std::vector<float> picture_floats_;
-    std::vector<const float*> picture_rows_;   ///< per token of the prompt, as PictureRows; empty: no pictures
 };
 
 class PagedNemoChonk::RamPlaces {
@@ -633,15 +616,6 @@ private:
     PagedNemoChonk& model_;
     bool ok_ = false;
 };
-
-bool PagedNemoChonk::prepare_images(const serve::Command& request, const std::vector<int64_t>& ids,
-                                    std::vector<core::ConversationImageKey>& images, std::string& err) {
-    picture_rows_.clear();
-    const std::string *const file = request.find("pictures"), *const keys = request.find("img_keys");
-    return !file || models::read_prompt_images(*file, ids, kImageToken, m_.geometry().n_embd,
-                                               keys ? serve::parse_hex_list(*keys) : std::vector<uint64_t>{}, nullptr,
-                                               picture_floats_, picture_rows_, images, err);
-}
 
 bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t from, int64_t n,
                                  bool, const PromptControl& control, int64_t& took, std::string& err) {
@@ -683,7 +657,7 @@ bool PagedNemoChonk::read_prompt(const PagedParts& parts, const std::vector<int6
 bool PagedNemoChonk::read_run(const PagedParts& parts, const std::vector<int64_t>& ids, int64_t at, int n,
                               const PromptControl& control, std::string& err) {
     const std::vector<int32_t> tokens(ids.begin() + at, ids.begin() + at + n);
-    const PictureRows pictures = picture_rows_.empty() ? nullptr : &picture_rows_[(size_t) at];
+    const PictureRows pictures = get_pictures(at);
     const size_t cards = models_.size();
     std::vector<core::MarkAt> points = control.points;
     std::erase_if(points, [&](const core::MarkAt& p) { return p.pos <= at || p.pos >= at + n; });
@@ -741,17 +715,14 @@ bool PagedNemoChonk::read_run(const PagedParts& parts, const std::vector<int64_t
 
 bool PagedNemoChonk::run_cards(const std::vector<std::vector<Window>>& windows, const std::vector<int32_t>& tokens,
                                PictureRows pictures, std::string& err, const std::vector<PromptRun>& prompt) {
-    for (size_t k = 0; k < models_.size(); ++k) {
-        // (Nothing still reads a hand-off when the next run writes it: a card waits for its own work before it hands
-        // over, and the callers wait for the last card.)
-        const float* const from = k > 0 ? hand_offs_[k - 1].get() : nullptr;
-        float* const to = k < hand_offs_.size() ? hand_offs_[k].get() : nullptr;
-        if (!models_[k].run(windows[k], tokens.data(), pictures, from, to, prompt.empty() ? PromptRun{} : prompt[k])) {
-            err = get_model_card(k).id + " failed while it ran its layers";
-            return false;
-        }
-    }
-    return true;
+    // (a card waits for its own work before it hands over, and the callers wait for the last card)
+    const size_t failed = hand_offs_.run_cards([&](size_t k, const float* from, float* to) {
+        return models_[k].run(windows[k], tokens.data(), pictures, from, to, prompt.empty() ? PromptRun{} : prompt[k]);
+    });
+    if (failed == models_.size())
+        return true;
+    err = get_model_card(failed).id + " failed while it ran its layers";
+    return false;
 }
 
 bool PagedNemoChonk::run_rows(const std::vector<spec::StepRow>& rows, std::vector<int32_t>& picks, std::string& err) {

@@ -1,8 +1,8 @@
 // tools/vision/strata_vision.cpp - the image half of Strata's multimodal path.
 //
 // Turns an image into the embeddings the text model reads in place of its image tokens (Qwen's <|image_pad|>, Mistral's
-// [IMG]), with llama.cpp's mtmd library and the model's mmproj file (vision encoder + projector).  The engine does the
-// rest: it places the rows at the image's tokens and gives Qwen's their 2-D M-RoPE positions (prompt_images.hpp).
+// [IMG], Muse Glimmer's <|patch|>), with llama.cpp's mtmd library and the model's mmproj file (vision encoder +
+// projector).  The engine does the rest: it places the rows at the image's tokens and gives Qwen's their 2-D M-RoPE positions (prompt_images.hpp).
 //
 //   strata-vision --mmproj <mmproj.gguf> --model <text model .gguf, first split> [--gpu] [--threads N]
 //                 [--max-tokens N] [--min-tokens N] [--flash-attn on|off|auto]
@@ -253,6 +253,11 @@ int main(int argc, char** argv) {
                                  "the limit is not applied for this model; pictures over it are refused\n", warm_tokens, max_tokens);
         mtmd_input_chunks_free(chunks);
         if (bm) mtmd_bitmap_free(bm);
+        if (warm_tokens == 0) {   // the weights fitted but not the work buffers: the server then starts a CPU reader
+            std::printf("ERR the GPU has no room for the vision encoder's work buffers\n");
+            std::fflush(stdout);
+            return 1;
+        }
     }
     std::printf("READY %d\n", n_embd);
     std::fflush(stdout);

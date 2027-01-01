@@ -45,6 +45,7 @@ struct SplitFill {
 /// The question the planner answers.
 struct SplitProblem {
     int64_t n_layers = 0;
+    bool has_experts = true;   ///< without, a placement must leave every card room, and may give one a few layers only
     std::vector<SplitCard> cards;
     /// The layer of each expert of the profile, hottest first
     std::vector<int32_t> ranked_layers;
@@ -119,6 +120,7 @@ struct LayerSizes {
     /// Gets what layers [lb, le) take on a card besides experts: their dense weights, and the state of
     /// `conversations` conversations of `tokens` tokens each.
     uint64_t get_range_bytes(int64_t lb, int64_t le, int64_t conversations, int64_t tokens) const;
+    bool has_experts() const;
 };
 
 /// Builds a split problem reserving `conversations` states of `tokens` tokens on their layers' cards. Pool sizes,
@@ -127,5 +129,25 @@ struct LayerSizes {
 SplitProblem make_paged_split_problem(const LayerSizes& sizes, const std::vector<uint64_t>& pool_bytes,
                                       const std::vector<double>& layer_ms, const std::vector<double>& link_gbps,
                                       int64_t conversations, int64_t tokens);
+
+/// A card's pool that may grow for a long conversation.
+struct GrowingPool {
+    uint64_t bytes = 0;     ///< its size now
+    uint64_t largest = 0;   ///< the size it can grow to
+    uint64_t slack = 0;     ///< what rounding to its chunks and pages can take
+};
+
+/// A cut and the sizes that the pools need before the layers move there.
+struct RoomyCut {
+    std::vector<int64_t> cuts;
+    std::vector<uint64_t> pools;
+};
+
+/// Finds the fastest cut with room for conversations of `tokens` tokens, for a model without experts whose cards run
+/// the layers of `cuts` now: one with room for `wanted` tokens if there is any.  Empty cuts: there is none.
+/// `layer_ms` and `link_gbps`: as in make_paged_split_problem.
+RoomyCut find_roomy_cut(const LayerSizes& sizes, const std::vector<int64_t>& cuts,
+                        const std::vector<GrowingPool>& pools, const std::vector<double>& layer_ms,
+                        const std::vector<double>& link_gbps, int64_t tokens, int64_t wanted, const char* log_prefix);
 
 }  // namespace strata::core

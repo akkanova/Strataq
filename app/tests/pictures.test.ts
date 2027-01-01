@@ -132,12 +132,15 @@ describe("DeepSeek V4.1's pictures", () => {
 });
 
 describe('expandPictureTokens', () => {
-    it('repeats each placeholder, with `end` after each run if given', () => {
-        expect(expandPictureTokens([1, 11, 12, 11, 2], 11, [3, 1]))
+    it('repeats each placeholder, between a start and an end token if the model has them', () => {
+        expect(expandPictureTokens([1, 11, 12, 11, 2], { pad: 11 }, [3, 1]))
             .toEqual({ ids: [1, 11, 11, 11, 12, 11, 2], starts: [1, 5] });
-        expect(expandPictureTokens([3, 10, 4], 10, [2], 13)).toEqual({ ids: [3, 10, 10, 13, 4], starts: [1] });
-        expect(() => expandPictureTokens([11, 11], 11, [1])).toThrow(/do not match/);
-        expect(() => expandPictureTokens([11], 11, [1, 1])).toThrow(/do not match/);
+        expect(expandPictureTokens([3, 10, 4], { pad: 10, end: 13 }, [2]))
+            .toEqual({ ids: [3, 10, 10, 13, 4], starts: [1] });
+        expect(expandPictureTokens([3, 10, 10], { pad: 10, start: 12, end: 13 }, [2, 1]))
+            .toEqual({ ids: [3, 12, 10, 10, 13, 12, 10, 13], starts: [2, 6] });
+        expect(() => expandPictureTokens([11, 11], { pad: 11 }, [1])).toThrow(/do not match/);
+        expect(() => expandPictureTokens([11], { pad: 11 }, [1, 1])).toThrow(/do not match/);
     });
 });
 
@@ -258,6 +261,17 @@ describe('PictureReader (a stand-in program)', () => {
         await pictures.stop();
         await expect(startPictures({ readers: [command('ok', false)] },
             { findId: () => undefined }, '')).rejects.toThrow(/no picture tokens/);
+    });
+
+    it("gives Muse Glimmer's engine a picture's rows at <|patch|>, between its start and end tokens", async () => {
+        await writeFile(fake, FAKE_READER);
+        const ids: Record<string, number> = { '<|patch|>': 92, '<|image_start|>': 80, '<|image_end|>': 81 };
+        const pictures = await startPictures({ readers: [command('ok', false)] },
+            { findId: t => ids[t] }, path.join(scratch, 'g.log'));
+        const picture = await pictures.prepare(await makePng(3, 3, [1, 1, 1]));
+        const request = await pictures.build([1, 92, 4], [picture]);
+        expect(request.ids).toEqual([1, 80, ...Array(picture.tokens).fill(92), 81, 4]);
+        await pictures.stop();
     });
 });
 

@@ -384,6 +384,11 @@ bool PagedEngine::serve_request(Command& command, bool admit) {
         return refuse();
     const Clock::time_point t0 = Clock::now();
     const auto policy = find_draft_policy(ids, images);
+    fit_cut(std::min(n + std::min(max_new, settings_.tokens_min), settings_.conversation_context));
+    if (!fatal_error_.empty()) {   // (the cut could move neither there nor back)
+        print_error_or_exit(fatal_error_);
+        return false;
+    }
     const int64_t resume = take_conversation(target, ids, images, priority, forced.empty());
     Held& h = get_held(target);
     h.request_id = id;

@@ -1,9 +1,11 @@
 // src/models/common/dense_weights_test.cpp - DenseWeights::place_floats on a synthetic file: an F32 tensor arrives as
-// it is, a BF16 one as the same numbers in F32, and other types are refused.  Needs a GPU, no model.
+// it is, a BF16 one as the same numbers in F32, and other types are refused.  LayeredWeights holds the layers it is
+// asked for and no others.  Needs a GPU, no model.
 #include "../../../tests/core/gguf_fixture.hpp"
 #include "../../../tests/gpu_test.hpp"
 #include "strata/models/common/dense_weights.hpp"
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 
@@ -35,6 +37,31 @@ public:
     }
 };
 
+/// Two layers and an end, of a tensor each.
+class TestLayers : public strata::models::LayeredWeights {
+public:
+    std::array<const float*, 2> layers{};
+    const float* end = nullptr;
+    std::string missing;   ///< the layer tensor that is not in the file
+
+    void load(const std::string& path) {
+        open(path);
+        measure_layers(2);
+    }
+    /// Tells which of the layers and the end are on the GPU: "0", "1e", ..
+    std::string get_held() const {
+        return std::string(holds(0) ? "0" : "") + (holds(1) ? "1" : "") + (holds(2) ? "e" : "");
+    }
+
+private:
+    void place_layer(size_t l) override {
+        layers[l] = nullptr;
+        const std::string name = l == 0 ? "f32" : "bf16";
+        place_floats(layers[l], name == missing ? "none" : name, {(int64_t) kColumns, (int64_t) kRows});
+    }
+    void place_end() override { place_floats(end, "f32", {(int64_t) kColumns, (int64_t) kRows}); }
+};
+
 /// Gets the fixture's bytes of a tensor as 32-bit numbers, those of BF16 ones widened.
 std::vector<uint32_t> get_numbers(uint8_t seed, bool is_bf16) {
     std::vector<uint32_t> numbers;
@@ -63,6 +90,23 @@ int main() {
         check(same_bits(download((const uint32_t*) w.f32, kRows * kColumns), get_numbers(3, false)), "F32 as it is");
         check(same_bits(download((const uint32_t*) w.bf16, kRows * kColumns), get_numbers(5, true)), "BF16 as F32");
         check(refused.get_refusal(path.string()).find("f16 is F16") != std::string::npos, "F16 is refused by name");
+    }
+    {
+        TestLayers w;
+        std::string err;
+        w.load(path.string());
+        const uint64_t bytes = w.get_layer_bytes()[0];
+        check(bytes >= kRows * kColumns * sizeof(float) && w.get_layer_bytes()[1] == 2 * bytes && w.get_held().empty(),
+              "the sizes of the layers, the last one's with the end's, before any is held");
+        check(w.hold_layers(0, 1, err) && w.get_held() == "0" && !w.layers[1] && w.get_gpu_bytes() == bytes,
+              "the first layer without the end");
+        check(w.hold_layers(0, 2, err) && w.get_held() == "01e", "the other layer and the end beside it");
+        check(w.hold_layers(1, 2, err) && w.get_held() == "1e" && !w.layers[0], "the first layer is given back");
+        check(same_bits(download((const uint32_t*) w.layers[1], kRows * kColumns), get_numbers(5, true)),
+              "the layer that stays keeps its numbers");
+        w.missing = "f32";
+        check(!w.hold_layers(0, 2, err) && w.get_held() == "1e" && !err.empty(),
+              "a layer that cannot load changes nothing");
     }
     std::error_code ignored;
     std::filesystem::remove(path, ignored);

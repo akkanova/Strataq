@@ -140,6 +140,47 @@ int main() {
         const SplitPlan plan = plan_layer_split(p, log);
         CHECK(plan.cuts.size() == 1 && plan.cuts[0] >= strata::program::split_rules::kMinStageLayers);
     }
+    {   // a model without experts (Muse Glimmer): the faster card gets the layers that fit there and no more, and the
+        // other one may have only two
+        LayerSizes sizes;
+        sizes.dense.assign(52, 400ull << 20);
+        sizes.expert.assign(52, 0);
+        sizes.fixed_state.assign(52, 0);
+        sizes.token_bytes.assign(52, 1024);
+        const auto plan_with = [&](uint64_t mem_3060, uint64_t mem_3080) {
+            return plan_layer_split(make_paged_split_problem(sizes, {mem_3060, mem_3080},
+                                                             {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)},
+                                                             {3.2, 24.0}, 1, 8192), log);
+        };
+        const SplitPlan tight = plan_with(11 * kGiB, 16 * kGiB), roomy = plan_with(11 * kGiB, 80 * kGiB),
+                        none = plan_with(4 * kGiB, 4 * kGiB);
+        CHECK(tight.cuts == std::vector<int64_t>{12} && !tight.start_unchecked);   // (40 x 408 MiB in 16 GiB)
+        CHECK(roomy.cuts == std::vector<int64_t>{2} && !roomy.start_unchecked);
+        CHECK(none.start_unchecked);
+
+        // a conversation that is too long for the pools under the cut {2}
+        const std::vector<double> layer_ms = {get_layer_ms(28, 1.78), get_layer_ms(68, 1.71)}, links = {3.2, 24.0};
+        const uint64_t slack = kGiB / 4;
+        const std::vector<GrowingPool> pools = {{kGiB / 4, 9 * kGiB, slack}, {3 * kGiB, 3 * kGiB, slack}};
+        const auto find = [&](int64_t tokens, int64_t wanted, const std::vector<GrowingPool>& from) {
+            return find_roomy_cut(sizes, {2}, from, layer_ms, links, tokens, wanted, log);
+        };
+        const auto has_room = [&](const RoomyCut& found, int64_t tokens) {   // in the pools after the move
+            const int64_t moved = found.cuts[0] - 2, per_layer = tokens * 1024;
+            const int64_t dense = 400ll << 20;
+            return (int64_t) found.pools[0] - moved * dense >= found.cuts[0] * per_layer &&
+                   (int64_t) found.pools[1] + moved * dense >= (52 - found.cuts[0]) * per_layer;
+        };
+        const RoomyCut twice = find(80000, 160000, pools), once = find(80000, 1000000, pools);
+        CHECK(twice.cuts.size() == 1 && twice.cuts[0] > 2 && has_room(twice, 160000));
+        CHECK(once.cuts.size() == 1 && once.cuts[0] > 2 && once.cuts[0] < twice.cuts[0] && has_room(once, 80000));
+        CHECK(once.pools[0] < pools[0].largest && once.pools[1] == pools[1].bytes);   // (no more than needed)
+        CHECK(find(1000000, 1000000, pools).cuts.empty());   // (nothing is to change then)
+        const RoomyCut stays = find(20000, 40000, {pools[0], {kGiB / 2, 3 * kGiB, slack}});
+        CHECK(stays.cuts == std::vector<int64_t>{2} && stays.pools[1] > kGiB / 2);   // (a larger pool is enough)
+        const RoomyCut set = find(80000, 80000, {{kGiB / 4, kGiB / 4, slack}, pools[1]});
+        CHECK(set.cuts.empty());   // (the user set the size of the pool that would have to grow)
+    }
     {   // A QSA minimum of four layers must not hide the tiny time-only pick from the share retry.
         SplitProblem p = get_3060_3080(11 * kGiB, 15 * kGiB);
         p.can_run = [](int64_t lb, int64_t le) {

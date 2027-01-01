@@ -21,6 +21,7 @@ void attend_long(const models::KvRows&, int64_t, const float*, const int32_t*, f
 #else
 
 #include "strata/common/kernels/mma_card.hpp"
+#include "strata/common/kernels/mma_tiles.cuh"
 
 #include <cuda_fp16.h>
 
@@ -45,28 +46,11 @@ struct Memory {
     float q_scale[H], fade[H], sum[H];
 };
 
-// Rows that a warp loads together lie in different banks.
-__device__ __forceinline__ int get_piece(int row, int piece) { return (piece ^ (row & 7)) * 8; }
+// The same for the weights, of which each row has 4 pieces.
 __device__ __forceinline__ int get_weight_piece(int head, int piece) { return (piece ^ (head >> 1 & 3)) * 8; }
 
-__device__ __forceinline__ unsigned get_shared_address(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
-
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-__device__ __forceinline__ void load_tile(uint32_t (&r)[4], const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(get_shared_address(p)));
-}
-__device__ __forceinline__ void load_turned_tile(uint32_t (&r)[4], const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];"
-                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(get_shared_address(p)));
-}
-/// sums[16][8] += a[16][16] b[16][8]; lane l has rows l / 4 and l / 4 + 8, columns l % 4 * 2 and the next one.
-__device__ __forceinline__ void multiply_tile(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
-}
+using namespace kernels::mma_tiles;
 
 /// Starts to read cells `first` .. of the token's `n` into `stage`; those past the last are zeros.
 __device__ __forceinline__ void fetch(Memory& m, int stage, int first, int n) {
@@ -75,10 +59,9 @@ __device__ __forceinline__ void fetch(Memory& m, int stage, int first, int n) {
         const int id = i * kThreads + threadIdx.x, cell = id / (2 * kPieces), piece = id % (2 * kPieces);
         const bool is_cell = first + cell < n;
         uint16_t* const to = m.cells[stage][piece / kPieces][cell] + get_piece(cell, piece % kPieces);
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(get_shared_address(to)),
-                     "l"(m.at[is_cell ? first + cell : 0] + piece * 16), "r"(is_cell ? 16 : 0) : "memory");
+        copy_piece(to, m.at[is_cell ? first + cell : 0] + piece * 16, is_cell);
     }
-    asm volatile("cp.async.commit_group;" ::: "memory");
+    end_copies();
 }
 
 /// Rounds query head `h` to FP16 after a division by a power of two that brings its largest element below 1.
@@ -153,7 +136,7 @@ attend_long_kernel(KvRows kv, const int32_t* __restrict__ ids, int64_t first, co
     float top[2] = {-FLT_MAX, -FLT_MAX}, sum[2] = {};
     float values[4][4] = {};   // [tile of 8 elements]: multiply_tile's sums
     for (int cell = 0, stage = 0; cell < n; cell += kCells, stage ^= 1) {
-        asm volatile("cp.async.wait_group 0;" ::: "memory");
+        wait_for_copies();
         __syncthreads();   // the stage has landed, and no warp reads the other one any more
         fetch(m, stage ^ 1, cell + kCells, n);
 

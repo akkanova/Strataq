@@ -66,8 +66,8 @@ If a change moves or renames CMake source paths and leaves stale Ninja state in 
 
 ### The picture reader
 
-Qwen and Mistral models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's mmproj file), a
-separate CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines
+Qwen, Mistral and Muse Glimmer models read pictures through `strata-vision` (llama.cpp's mtmd library and the model's
+mmproj file), a separate CMake project in `engine/tools/vision`. `Build-engine` builds it after the engines
 (`Build-engine strata-vision` builds only it): it downloads llama.cpp's source at the shared pin into
 `engine/third_party/llama.cpp` with curl and tar, builds the readers in revision-specific `engine/build/vision-*`
 folders and copies them beside the engines.

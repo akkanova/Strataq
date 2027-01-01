@@ -86,8 +86,9 @@ describe('ChatTemplate', () => {
         expect(prompt).toContain('[INST][IMG]And this?[/INST]');   // (a turn's only picture goes first)
     });
 
-    it.each(['qwen', 'deepseek41', 'nemochonk'] as const)('lets messages quote the placeholder of %s', family => {
-        const file = family === 'nemochonk' ? './fixtures/nemochonk/chat_template.jinja'
+    const withPictures = ['qwen', 'deepseek41', 'nemochonk', 'glimmer'] as const;
+    it.each(withPictures)('lets messages quote the placeholder of %s', family => {
+        const file = family === 'nemochonk' || family === 'glimmer' ? `./fixtures/${family}/chat_template.jinja`
             : `../src/chat/templates/${family}.jinja`;
         const template = new ChatTemplate(readFileSync(new URL(file, import.meta.url), 'utf8'), family);
         const placeholder = PICTURE_PLACEHOLDERS[family]!, quote = `What is ${placeholder}?`;

@@ -298,6 +298,8 @@ std::string fill_split_cuts(SplitStages& stages, const PagedSettings& s, uint64_
         const int64_t mib = s.get_gpu_mib(i);
         pools.push_back(mib < 0 ? get_gpu_room(dev, keep) / std::count(devices.begin(), devices.end(), dev) :
                                   (uint64_t) mib << 20);
+        if (!sizes.has_experts())   // (which would give way; a pool opens in whole chunks)
+            pools.back() -= std::min(pools.back(), kChunkBytes);
         layer_ms.push_back(strata::program::split_rules::get_layer_ms(strata::core::get_card_speed(dev)));
         links.push_back(get_host_link(dev).to_gbps);
     }
@@ -489,6 +491,9 @@ int run_paged_main(const char* program, int (*run)(int, char**), int argc, char*
                              "Check the Windows commit limit (RAM and the page file). "
 #endif
                              "Close other programs, or ask for smaller pools (--gpu-mib, --ram-mib)\n", program);
+        return 1;
+    } catch (const std::exception& e) {   // (such as no usable GPU)
+        std::fprintf(stderr, "error: %s: %s\n", program, e.what());
         return 1;
     }
 }

@@ -118,6 +118,7 @@ export async function getRgbPicture(bytes: Buffer, getSize: (width: number, heig
  *  family that reads no pictures has none. */
 export const PICTURE_PLACEHOLDERS: Readonly<Partial<Record<ModelFamily, string>>> = {
     qwen: '<|image_pad|>', deepseek41: '<｜deepseek_image｜>', nemochonk: '[IMG]',
+    glimmer: '<|patch|>',
 };
 
 /** Gets the prompt that `render` makes of a conversation, and its tokens. Where the conversation quotes `placeholder`
@@ -135,11 +136,20 @@ export function encodePrompt(conversation: Conversation, placeholder: string | u
         tokens: parts.flatMap((part, i) => [...i > 0 ? encode(placeholder) : [], ...encode(part, true)]) };
 }
 
-/** Gets the prompt's tokens with each picture's placeholder token `pad` repeated to fill the positions the picture
- *  takes (`counts`, in prompt order), and where each picture's run starts. `end` follows each run, if given. Throws a
- *  RangeError if the prompt does not hold one placeholder for each picture. */
-export function expandPictureTokens(ids: readonly number[], pad: number, counts: readonly number[], end?: number)
-    : { ids: number[]; starts: number[] } {
+/** The tokens that stand for pictures in the prompts of a model. */
+export interface PictureTokens {
+    /** The placeholder that the chat template writes, which the prompt has once for each of the picture's rows. */
+    pad: number;
+    /** The tokens before and after a picture's run, if the model has them and the chat template leaves them out. */
+    start?: number;
+    end?: number;
+}
+
+/** Gets the prompt's tokens with each picture's placeholder repeated to fill the positions the picture takes
+ *  (`counts`, in prompt order), between its start and end tokens, and where each picture's run of placeholders starts.
+ *  Throws a RangeError if the prompt does not hold one placeholder for each picture. */
+export function expandPictureTokens(ids: readonly number[], { pad, start, end }: PictureTokens,
+    counts: readonly number[]): { ids: number[]; starts: number[] } {
     const out: number[] = [], starts: number[] = [];
     ids.forEach(id => {
         if (id !== pad) {
@@ -147,6 +157,8 @@ export function expandPictureTokens(ids: readonly number[], pad: number, counts:
         } else {
             if (starts.length === counts.length)
                 throw new RangeError('The prompt and its pictures do not match.');
+            if (start !== undefined)
+                out.push(start);
             starts.push(out.length);
             out.push(...new Array<number>(counts[starts.length - 1]).fill(pad));
             if (end !== undefined)

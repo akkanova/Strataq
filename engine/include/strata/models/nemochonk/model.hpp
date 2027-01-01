@@ -9,6 +9,7 @@
 #include "strata/common/kernels/prefill/staged_relu_experts.hpp"
 #include "strata/common/kernels/sampler.hpp"
 #include "strata/common/kernels/window_limits.hpp"
+#include "strata/models/common/picture_rows.hpp"
 #include "strata/models/nemochonk/cpu_experts.hpp"
 #include "strata/models/nemochonk/kernels/attention.hpp"
 #include "strata/models/nemochonk/kernels/feed_forward.hpp"
@@ -50,10 +51,7 @@ struct Window {
     bool keep;   ///< whether the recurrent state moves past them; otherwise it stays until Model::keep_tokens
 };
 
-/// The pictures of a run's tokens.  Each token has a pointer to the row of a picture that the run reads instead of the
-/// token's embedding (n_embd floats in RAM, which must stay there until the queued work is done), or a null pointer if
-/// it is no picture's.  Without pictures the whole array may be null.
-using PictureRows = const float* const*;
+using models::PictureRows;
 
 /// How Model::run reads a prompt's tokens, beside what it does for a step.
 struct PromptRun {

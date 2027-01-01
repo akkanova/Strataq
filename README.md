@@ -8,7 +8,7 @@ Strataq is a fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221. I
 | Qwen3.8-Flash-Next  | 125B (6B active) + 51B engrams + 4B MTP = 180 billion | 12 GB @ 3-bit quantization |
 | DeepSeek-V4.1-Flash | 552B (16B active) + 196B engrams + 14B drafter + 1B vision = 763 billion | 36 GB @ 2-bit quantization |
 | Mistral 5 Nano (preview) | 95B (7B active) + drafter | 8 GB @ 4-bit quantization |
-| Muse Glimmer 1.5 (preview) | 30B (ALL active) | 24 GB @ 4-bit quantization, on one card |
+| Muse Glimmer 1.5 (preview) | 30B (ALL active) | 20 GB @ 4-bit quantization |
 | Qwen3.6-35B-A3B     | 35B (3B active), an older model that runs on Qwen4's engine | 6 GB @ 4-bit quantization |
 
 Beyond graphics memory, you should have a fast SSD and roughly as much system RAM as your graphics card doesn't have. For example, if the model's non-engram part is Qwen3.8 IQ3_S, that's 54.8 GiB, so if you have 12 GiB of graphics memory, you should have over 42.8 GiB of system RAM ― 48 GB will work fine, but 32 GB will be starved for resources. Low-RAM machines can still run a model as long as you have enough VRAM for the model's dense weights (8 GB for a 4-bit quant of Qwen4-35B), but it slows down quickly as the amount of available memory drops.
@@ -67,7 +67,8 @@ Because upstream didn't impress:
 ## What's new in Strataq
 
 - **Two new models in 0.3.0, as previews:** [Mistral 5 Nano](#mistral-5-nano-preview) and
-  [Muse Glimmer 1.5](#muse-glimmer-15-preview). Both were tested on one AMD PC (Strix Halo) only, not on NVIDIA cards.
+  [Muse Glimmer 1.5](#muse-glimmer-15-preview). Both were tested on one AMD PC (Strix Halo) and one NVIDIA PC (RTX 3080
+  and RTX 3060).
 - **A shared engine core.** The code was reorganized into layers ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), so 
   Qwen3.8, Qwen4, DeepSeek v4.1, Mistral 5 Nano and Muse Glimmer share the same "paged engine", and NVIDIA (CUDA) and
   AMD (HIP) builds compile the same sources. (There are still kernels specific to each model and multiple entry
@@ -119,8 +120,7 @@ Use [Strata](https://github.com/Niko1221/Strata) for the rest.
 
 - GPU: NVIDIA GeForce RTX 20 to 50 series (CUDA), AMD Radeon or Ryzen AI Max (HIP), on Windows and Linux, with an
 x86-64 CPU.
-- A model can be split across multiple graphics cards provided that they are all AMD or all NVIDIA. Muse Glimmer runs
-on one card only.
+- A model can be split across multiple graphics cards provided that they are all AMD or all NVIDIA.
 - RAM: see rule of thumb below and specific recommendations below. Faster RAM is better, and the less VRAM (graphics memory) you have, the more your RAM speed matters.
 - CPU: the more cores the better. The less VRAM you have, the more your CPU cores can compensate, up to a point; more VRAM generally beats more CPUs.
 - PCIe: x16 is preferred. Unless your VRAM is a substantial fraction of the model size, an x4 link could slow you down a lot. I'd guess you need at least 40% of the main weights to fit in VRAM when you're on a slow link (e.g. Qwen3.8 IQ3_S is 54.8 GB and 40% of that is 22 GB, so you'd want a 24 GB card in order to avoid overloading the slow link).
@@ -333,11 +333,29 @@ Several AMD cards share the model's layers instead. So far that was tested only 
 
 ### Muse Glimmer 1.5 (preview)
 
-Meta's model for agent work and code. It is not a mixture of experts: it reads all of its weights for every token.
-Tested with Unsloth `UD-Q4_K_XL` (15.7 GB file) on a Strix Halo PC; other quantizations and NVIDIA cards are untested.
-The whole model must fit in the memory of one graphics card: this file takes 15.2 GB, and conversations 53 MB for each 1000
-tokens, so a 16 GB card has little room for them. That PC wrote 12.4 tokens/s in one conversation and 35 in total in four,
-and read a prompt at 240 tokens/s. It cannot read pictures yet, and has no drafter yet.
+Meta's model for agent work and code. It is not a mixture of experts: it reads all of its weights for every token, so
+the whole model must fit in the memory of your graphics cards together. A 4-bit file of 15.7 GB takes about 15 GB, and
+conversations 53 MB for each 1000 tokens. It has no drafter yet.
+
+Speed with 4-bit files, in tokens per second:
+
+| PC | One conversation | Two, in total | Reading a prompt |
+|---|---:|---:|---:|
+| RTX 3080 (20 GB) | 36 | 56 | 820-847 |
+| RTX 3080 and RTX 3060 (12 GB), automatic split | 34 | 56 | 861 |
+| Strix Halo (AMD) | 12.4 | not measured | 240 |
+
+The RTX PC ran nokeep's `INT4-Q4_K` file, with prompts of 6,200 to 6,300 tokens; the Strix Halo PC ran Unsloth's
+`UD-Q4_K_XL`. Other quantizations are untested. Some do not load: Strataq needs a layer's query, key and value
+weights in one format.
+
+A second card (**GPUs** `0,1` in the model configuration) gives more room, not more speed, as the cards take turns.
+The fastest card gets the layers that fit there. When a conversation grows too long for that, Strataq moves layers to
+the other card, which took 0.9 s on that PC. The layers stay there until the model is loaded again, and until then it
+writes more slowly. Layers move between messages only, not during an answer.
+
+A text of 94,200 tokens took 2.4 minutes to read on those two cards. The next message in the same chat was answered
+after 2.1 s. The model wrote 22 tokens per second there.
 
 ### DeepSeek V4.1-Flash 1017
 
@@ -345,7 +363,7 @@ Use an ISTA-DAS model: `IST-DAS-1.75bpw` (239 GB download), `IST-DAS-2.00bpw` (2
 
 ### For Pictures
 
-- Qwen3.8, Qwen4, Qwen3.6 and Mistral 5 Nano read pictures through a separate picture reader. It needs the model's
+- Qwen3.8, Qwen4, Qwen3.6, Mistral 5 Nano and Muse Glimmer 1.5 read pictures through a separate picture reader. It needs the model's
 `mmproj-....gguf` file, beside the model's files or in the folder above, and the picture reader program
 (`strata-vision`, which `Build-engine` builds beside the engines).
 - Mistral's picture reader is large. On an RTX 3080 it took 3.9 GB of graphics memory, and 0.4 s for a 1200 x 900
@@ -355,7 +373,10 @@ the card, set **Reserve free VRAM** in the model configuration to 4300 MiB (enou
 less room and may write more slowly. On an RTX 3080 with an RTX 3060, the model answered 11 questions about 5 test
 pictures correctly: shapes and their places, text, a bar chart and a photo of a newspaper.
 - DeepSeek V4.1 reads pictures itself when its `mmproj-....gguf` file is beside it.
-- Muse Glimmer 1.5 cannot read pictures in Strataq yet.
+- Muse Glimmer's picture reader took 2.5 GB of graphics memory on an RTX 3080, with the `mmproj` file of the Get models
+page. The model answered 6 questions about 3 test pictures correctly there, and the same 6 when an RTX 3060 shared the
+work: shapes and their places, text and a bar chart. Without that much free memory the reader runs on the processor,
+which is untested for this model.
 
 Picture support is on unless a model configuration sets **Read pictures** to off.
 

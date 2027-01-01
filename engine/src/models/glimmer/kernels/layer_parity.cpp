@@ -114,8 +114,8 @@ void test_prepare_attention(const Cache& cache, bool turns) {
     check_close(got_cells, want_cells, 3e-3, "prepare_attention's cells, rounded to FP16" + how);
 }
 
-/// Checks `attend` for `n_tok` tokens from `first` on that see `window` cells.
-void test_attend(const Cache& c, int64_t window, int64_t first, size_t n_tok) {
+/// Checks `attend`, or with `is_prompt` `attend_prompt`, for `n_tok` tokens from `first` on that see `window` cells.
+void test_attend(const Cache& c, int64_t window, int64_t first, size_t n_tok, bool is_prompt = false) {
     const size_t row = kAttentionWidth;
     const Floats q = make_normal(n_tok * row, 1.5f);
     Uploads gpu;
@@ -123,13 +123,20 @@ void test_attend(const Cache& c, int64_t window, int64_t first, size_t n_tok) {
     float* const out = gpu.add(Floats(n_tok * row));
     void* const scratch = gpu.add(std::vector<uint8_t>(get_attend_scratch_bytes((int) n_tok)));
     const auto run = [&](size_t step) {
-        for (size_t t = 0; t < n_tok; t += step)
-            attend(c.rows, window, first + (int64_t) t, d_q + t * row, out + t * row, (int) std::min(step, n_tok - t),
-                   scratch, nullptr);
+        for (size_t t = 0; t < n_tok; t += step) {
+            const int n = (int) std::min(step, n_tok - t);
+            if (is_prompt)
+                attend_prompt(c.rows, window, first + (int64_t) t, d_q + t * row, out + t * row, n, nullptr);
+            else
+                attend(c.rows, window, first + (int64_t) t, d_q + t * row, out + t * row, n, scratch, nullptr);
+        }
         return download(out, n_tok * row);
     };
     const Floats together = run(n_tok);
-    Floats want;
+    Floats want, want_q = q;
+    if (is_prompt)   // (which rounds them)
+        for (float& v : want_q)
+            v = f32_from_f16(f16_from_f32(v));
     for (size_t t = 0; t < n_tok; ++t) {
         const int64_t end = first + (int64_t) t + 1, begin = std::max<int64_t>(end - window, 0);
         for (size_t h = 0; h < kHeads; ++h) {
@@ -138,7 +145,7 @@ void test_attend(const Cache& c, int64_t window, int64_t first, size_t n_tok) {
             for (int64_t cell = begin; cell < end; ++cell) {
                 double dot = 0;
                 for (size_t i = 0; i < kDim; ++i)
-                    dot += (double) q[(t * kHeads + h) * kDim + i] *
+                    dot += (double) want_q[(t * kHeads + h) * kDim + i] *
                            f32_from_f16(c.bits[(size_t) cell * kCellValues + kv + i]);
                 p.push_back(dot / std::sqrt((double) kDim));
             }
@@ -154,9 +161,9 @@ void test_attend(const Cache& c, int64_t window, int64_t first, size_t n_tok) {
                 want.push_back((float) (v / total));
         }
     }
-    const std::string what = "attend, " + std::to_string(n_tok) + " tokens from " + std::to_string(first) +
-                             ", window " + std::to_string(window);
-    check_close(together, want, 1e-5, what);
+    const std::string what = (is_prompt ? "attend_prompt, " : "attend, ") + std::to_string(n_tok) + " tokens from " +
+                             std::to_string(first) + ", window " + std::to_string(window);
+    check_close(together, want, is_prompt ? 2e-3 : 1e-5, what);
     check(same_bits(run(1), together) && same_bits(run(3), together), what + ": the same bits 1 or 3 tokens at a time");
 }
 
@@ -204,6 +211,10 @@ int main() {
     test_attend(cache, kWindow, 4990, 3);
     test_attend(cache, 1 << 20, 2040, 20);      // all cells, where a part starts to take two chunks
     test_attend(cache, 1 << 20, 4980, 20);
+    if (has_attend_prompt())
+        for (const auto& [window, first] : std::vector<std::pair<int64_t, int64_t>>{
+                 {kWindow, 0}, {kWindow, 2040}, {kWindow, 4979}, {1 << 20, 0}, {INT64_MAX, 4979}, {40, 100}})
+            test_attend(cache, window, first, 21, true);
     test_prepare_attention(cache, true);
     test_prepare_attention(cache, false);
     return report("glimmer_layer_parity");

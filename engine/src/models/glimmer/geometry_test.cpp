@@ -74,6 +74,9 @@ void test_shape() {
           "every fourth layer sees all tokens");
     check(g.rope_base == 500000 && g.logit_cap == 20 && g.logit_scale > 0.196 && g.logit_scale < 0.197,
           "the numbers are read");
+    std::vector<Kv> with_base = get_keys();
+    with_base.push_back(fixture::f32(p + "rope.freq_base_swa", 10000.0f));
+    check(read(with_base, g).empty() && g.rope_base == 10000, "the windowed layers' own base for turning heads");
 }
 
 void test_refusals() {

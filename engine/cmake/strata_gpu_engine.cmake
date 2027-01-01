@@ -471,9 +471,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
 
   # Muse Glimmer (src/models/glimmer), whose engine is strata-glimmer: its own kernels
-  add_library(strata_glimmer_kernels STATIC src/models/glimmer/kernels/cuda/layer.cu)
+  add_library(strata_glimmer_kernels STATIC src/models/glimmer/kernels/cuda/attend_prompt.cu
+              src/models/glimmer/kernels/cuda/layer.cu)
   target_include_directories(strata_glimmer_kernels PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(strata_glimmer_kernels PUBLIC strata_core strata_artifact)
+  target_link_libraries(strata_glimmer_kernels PUBLIC strata_kernels strata_core strata_artifact)
   add_library(strata_glimmer STATIC src/models/glimmer/model.cpp src/models/glimmer/paged_model.cpp)
   target_include_directories(strata_glimmer PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_glimmer PUBLIC strata_glimmer_kernels strata_one_gpu strata_gemm)
@@ -490,6 +491,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(glimmer_layer_compare tests/glimmer/layer_compare.cpp)
     target_include_directories(glimmer_layer_compare PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(glimmer_layer_compare PRIVATE strata_glimmer ${_strata_gpu_runtime_target})
+    # the layers on one GPU against the same on two, and a picture's rows against embeddings; needs a model
+    add_executable(glimmer_split_compare tests/glimmer/split_compare.cpp)
+    target_include_directories(glimmer_split_compare PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(glimmer_split_compare PRIVATE strata_glimmer ${_strata_gpu_runtime_target})
+    # where the time goes when it reads a prompt; needs a model
+    add_executable(glimmer_prompt_bench tests/glimmer/prompt_bench.cpp)
+    target_include_directories(glimmer_prompt_bench PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(glimmer_prompt_bench PRIVATE strata_glimmer ${_strata_gpu_runtime_target})
   endif()
 
   # DeepSeek-V4.1-Flash (src/models/deepseekv41, from Project Maya's maya-ds4, MIT, third_party/project-maya), whose
