@@ -18,7 +18,9 @@ The PC has an RTX 3080 (20 GB, PCIe 4.0 x16), an RTX 3060 (12 GB, PCIe 3.0 x4), 
 | Basalt with its drafter | 68.0 | 302 | 52.3 | 1,621 | 1,719 | 1,763 |
 
 Strataq read more slowly the longer the prompt was, and Basalt did not. The cause was Strataq's attention. The next
-commit moved it to tensor cores, and the RTX 3080 alone then read the three sizes at 760, 834 and 845.
+commit moved it to tensor cores, and the RTX 3080 alone then read the three sizes at 760, 834 and 845. With two more
+changes that evening it read them at 1,454, 1,619 and 1,591
+([what they were](../../../engine/src/models/glimmer/README.md)).
 
 ## What to keep in mind
 

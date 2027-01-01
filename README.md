@@ -341,8 +341,8 @@ Speed with 4-bit files, in tokens per second:
 
 | PC | One conversation | Two, in total | Reading a prompt |
 |---|---:|---:|---:|
-| RTX 3080 (20 GB) | 36 | 56 | 820-847 |
-| RTX 3080 and RTX 3060 (12 GB), automatic split | 34 | 56 | 861 |
+| RTX 3080 (20 GB) | 36 | 56 | 1,577-1,661 |
+| RTX 3080 and RTX 3060 (12 GB), automatic split | 34 | 56 | 1,535-1,619 |
 | Strix Halo (AMD) | 12.4 | not measured | 240 |
 
 The RTX PC ran nokeep's `INT4-Q4_K` file, with prompts of 6,200 to 6,300 tokens; the Strix Halo PC ran Unsloth's
@@ -354,8 +354,13 @@ The fastest card gets the layers that fit there. When a conversation grows too l
 the other card, which took 0.9 s on that PC. The layers stay there until the model is loaded again, and until then it
 writes more slowly. Layers move between messages only, not during an answer.
 
-A text of 94,200 tokens took 2.4 minutes to read on those two cards. The next message in the same chat was answered
-after 2.1 s. The model wrote 22 tokens per second there.
+A text of 94,200 tokens took 1.6 minutes to read on those two cards. The next message in the same chat was answered
+after 2.2 s. The model wrote 20 tokens per second there.
+
+On RTX 30 cards and newer, Strataq reads prompts with 8-bit products, which round more than 16-bit ones. In a test with
+34 questions about real texts the answers were as good. `--prompt-i8 0` in the model configuration's arguments goes back
+to 16 bits; the RTX 3080 then read such prompts at 1,256 to 1,348 tokens per second. Nobody has measured either on
+RTX 40 and 50 cards.
 
 ### DeepSeek V4.1-Flash 1017
 

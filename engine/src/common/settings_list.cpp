@@ -594,6 +594,9 @@ constexpr SettingInfo kSettings[] = {
     {"keep-bf16", Switch, NemoChonk, OptIn,
      "Keeps the 16-bit matrices of the model's file. Off: they become 8-bit (Q8_0) as the model loads, which halves "
      "their memory and makes answers faster."},
+    // ---- Muse Glimmer (strata-glimmer)
+    {"prompt-i8", Switch, Glimmer, Default,
+     "Reads a prompt with products in 8 bits instead of 16, which is faster. On by default on RTX 30 cards and newer."},
     // ---- Rollback, Experimental, and Debug settings
 #include "settings_list_minor.inc"
 };
@@ -766,6 +769,7 @@ std::string get_settings_listing(std::string_view program) {
     const SettingOwner own = program == "strata-qwen4"       ? Qwen38
                              : program == "strata-ds41"      ? DSV41
                              : program == "strata-nemochonk" ? NemoChonk
+                             : program == "strata-glimmer"   ? Glimmer
                                                              : Shared;
     std::string out;
     for (const SettingInfo& s : kSettings)
