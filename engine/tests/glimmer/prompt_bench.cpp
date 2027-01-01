@@ -6,6 +6,7 @@
 // It reads POSITION tokens, then times runs of each size there.
 #include "../gpu_test.hpp"
 #include "strata/base/gpu/on_device.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/core/gpu_defaults.hpp"
 #include "strata/models/glimmer/kernels/layer.hpp"
 #include "strata/models/glimmer/model.hpp"
@@ -80,12 +81,16 @@ int main(int argc, char** argv) {
         model.run({{&kv, at, std::min(most, position - at)}}, &tokens[(size_t) at]);
     model.wait();
 
-    strata::prefill::Gemm products;
-    if (!products.init(nullptr, 32 << 20, err))
+    strata::prefill::I8Gemm i8_products;
+    strata::prefill::Gemm f16_products;
+    const bool is_i8 = strata::prefill::has_i8_gemm() && strata::settings().is_on("prompt-i8", true);
+    if (!(is_i8 ? i8_products.init(nullptr, 32 << 20, err) : f16_products.init(nullptr, 32 << 20, err)))
         return 1;
     const LayerWeights& w = model.weights().layers()[0];
     constexpr uint16_t kTenth = 0x2e66;   // 0.1 as FP16
     uint16_t* const x = memory.add(std::vector<uint16_t>((size_t) most * (size_t) g.n_ff, kTenth));
+    const strata::prefill::I8Rows x_i8{memory.add(std::vector<int8_t>((size_t) most * (size_t) g.n_ff, 13)),
+                                       memory.add(std::vector<float>((size_t) most, 0.01f))};
     float* const y = memory.add(std::vector<float>((size_t) most * 2 * (size_t) g.n_ff));
     float* const q = memory.add(std::vector<float>((size_t) most * kAttentionWidth, 0.01f));
     float* const out = memory.add(std::vector<float>((size_t) most * kAttentionWidth));
@@ -97,7 +102,10 @@ int main(int argc, char** argv) {
         const double all = time_ms([&] { model.run({{&kv, position, n}}, &tokens[(size_t) position]); });
         const double matrices = (double) g.n_layers() * time_ms([&] {
             for (const Matrix* m : {&w.attention_in, &w.attention_gate, &w.attention_out, &w.ff_in, &w.ff_out})
-                products.native(x, m->type, m->rows, y, n, m->n_out, m->n_in);
+                if (is_i8)
+                    i8_products.native(x_i8, m->type, m->rows, y, n, m->n_out, m->n_in);
+                else
+                    f16_products.native(x, m->type, m->rows, y, n, m->n_out, m->n_in);
         });
         const double near = (double) windowed * time_ms([&] {
             attend_cells(kv[0], g.window, position, q, out, n, scratch);

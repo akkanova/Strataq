@@ -1,4 +1,4 @@
-// include/strata/common/kernels/mma_tiles.cuh - FP16 matrix tiles on the tensor cores of NVIDIA cards from compute
+// include/strata/common/kernels/mma_tiles.cuh - matrix tiles on the tensor cores of NVIDIA cards from compute
 // capability 8.0 on (mma_card.hpp): a warp loads tiles from shared memory and multiplies them with FP32 sums.
 #pragma once
 
@@ -16,8 +16,8 @@ __device__ __forceinline__ int get_piece(int row, int piece) { return (piece ^ (
 
 __device__ __forceinline__ unsigned get_shared_address(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 
-/// Loads the 8 FP16 values at each lane's `p`: four 8 x 8 tiles, of which lanes 8 i .. 8 i + 7 name the rows of the
-/// i-th.
+/// Loads the 8 FP16 (or 16 int8) values at each lane's `p`: four tiles of 8 rows of 16 bytes, of which lanes
+/// 8 i .. 8 i + 7 name the rows of the i-th.
 __device__ __forceinline__ void load_tile(uint32_t (&r)[4], const void* p) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(get_shared_address(p)));

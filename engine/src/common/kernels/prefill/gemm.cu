@@ -1064,8 +1064,11 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         std::exit(1);
     }
     if (N * K > scratch_elems_) {
-        // Too large for the scratch at once: in row slices.
-        const int64_t rows = scratch_elems_ / K;
+        // Too large for the scratch at once: in row slices.  cuBLAS takes 2.2 times as long for 5041 rows as for 5040
+        // (an RTX 3080, 2048 tokens, K 6656), so the slices have a multiple of 64.
+        int64_t rows = scratch_elems_ / K;
+        if (rows > 64)
+            rows -= rows % 64;
         if (rows <= 0) { std::fprintf(stderr, "error: prefill gemm: scratch too small for K=%lld\n", (long long) K); std::exit(1); }
         if (ldy <= 0) ldy = N;
         for (int64_t r0 = 0; r0 < N; r0 += rows) {

@@ -3,6 +3,7 @@
 
 #include "strata/base/gpu/on_device.hpp"
 #include "strata/base/gpu/runtime.hpp"
+#include "strata/base/settings.hpp"
 #include "strata/common/kernels/elementwise.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
 #include "strata/common/kernels/native_mmvq.hpp"
@@ -90,7 +91,10 @@ bool Model::load(int64_t lb, int64_t le, int max_tokens, int device, std::string
                     add_buffer(x_f16_, T * widest_in) &&
                     add_buffer(attend_scratch_, get_attend_scratch_bytes(max_tokens_)) &&
                     add_buffer(logits_, (size_t) kStepTokens * (size_t) g.n_vocab);
-    if (ok && !prompt_products_.init(stream_, kPromptScratch, err))
+    has_i8_products_ = prefill::has_i8_gemm() && settings().is_on("prompt-i8", true);
+    x_i8_ = {(int8_t*) x_f16_, (float*) (x_f16_ + T * widest_in / 2)};
+    if (ok && !(has_i8_products_ ? i8_products_.init(stream_, kPromptScratch, err)
+                                 : f16_products_.init(stream_, kPromptScratch, err)))
         return false;
     std::vector<int32_t> ids(T);
     std::iota(ids.begin(), ids.end(), 0);
@@ -210,8 +214,13 @@ const float* Model::compute_logits(int token, int n) {
 
 void Model::multiply(const Matrix& m, const float* x, float* y, int n) {
     if (is_prompt(n)) {
+        if (has_i8_products_) {
+            prefill::quantize_rows_i8(x, n, m.n_in, x_i8_, stream_);
+            i8_products_.native(x_i8_, m.type, m.rows, y, n, m.n_out, m.n_in);
+            return;
+        }
         kernels::f32_to_f16_bulk(x, x_f16_, (int64_t) n * m.n_in, stream_);
-        prompt_products_.native(x_f16_, m.type, m.rows, y, n, m.n_out, m.n_in);
+        f16_products_.native(x_f16_, m.type, m.rows, y, n, m.n_out, m.n_in);
         return;
     }
     kernels::quantize_q8_1_rows(x, n, m.n_in, x_q8_, stream_);

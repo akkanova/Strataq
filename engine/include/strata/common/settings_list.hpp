@@ -25,6 +25,7 @@ enum class SettingOwner : uint8_t {
     Qwen38,   ///< Qwen3.8, Qwen4-35B and Qwen3.6 (strata-qwen4)
     DSV41,    ///< DeepSeek V4.1 (strata-ds41)
     NemoChonk,   ///< Mistral 5 Nano (strata-nemochonk)
+    Glimmer,  ///< Muse Glimmer (strata-glimmer)
     Tests,    ///< only tests, parity and bench programs
 };
 

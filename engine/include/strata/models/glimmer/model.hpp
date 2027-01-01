@@ -3,6 +3,7 @@
 #pragma once
 
 #include "strata/common/kernels/prefill/gemm.hpp"
+#include "strata/common/kernels/prefill/i8_gemm.hpp"
 #include "strata/models/common/dense_weights.hpp"
 #include "strata/models/common/kv_rows.hpp"
 #include "strata/models/common/picture_rows.hpp"
@@ -129,7 +130,10 @@ private:
     Weights weights_;
     int device_ = 0;
     int64_t lb_ = 0, le_ = 0;      ///< it runs layers [lb_, le_)
-    prefill::Gemm prompt_products_;
+    /// A prompt's products: in 8 bits where the GPU has them (and the setting prompt-i8 is on), else in FP16.
+    bool has_i8_products_ = false;
+    prefill::I8Gemm i8_products_;
+    prefill::Gemm f16_products_;
     void* stream_ = nullptr;
     int max_tokens_ = 0, n_ = 0;   ///< the most tokens of a run, and those of the last one
     std::vector<void*> buffers_, host_buffers_;
@@ -144,7 +148,8 @@ private:
     float* inner_ = nullptr;                     ///< the queries, then the attention's gate; the SwiGLU's output
     float* attended_ = nullptr;
     uint8_t* x_q8_ = nullptr;                    ///< a product's input as q8_1 blocks, or
-    uint16_t* x_f16_ = nullptr;                  ///< as FP16, for a prompt's piece
+    uint16_t* x_f16_ = nullptr;                  ///< as FP16, or
+    prefill::I8Rows x_i8_;                       ///< in the same place as 8-bit rows, for a prompt's piece
     uint8_t* attend_scratch_ = nullptr;
     float* logits_ = nullptr;
 };

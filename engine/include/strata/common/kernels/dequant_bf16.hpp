@@ -26,6 +26,12 @@ void dequant_f16(int ggml_type, const void* blocks, int64_t row0, int64_t rows, 
 bool dequant_f16_ld(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, int64_t ld,
                     uint16_t* out, void* stream);
 
+/// The same into 8 bits: value [r][c] is about out[r * cols + c] * scales[r], and a row's largest magnitude is 127
+/// steps.
+/// False (nothing launched) for formats other than Q4_K, Q5_K, Q6_K and IQ4_XS.
+bool dequant_i8(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, int8_t* out, float* scales,
+                void* stream);
+
 /// The same into FP32 (tests and small tensors).
 void dequant_f32(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, float* out, void* stream);
 

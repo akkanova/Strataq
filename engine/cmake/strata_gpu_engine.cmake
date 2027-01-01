@@ -331,7 +331,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
 
   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS): the products, for any model
-  add_library(strata_gemm STATIC src/common/kernels/prefill/gemm.cu src/common/kernels/prefill/moe_f16_relu.cu)
+  add_library(strata_gemm STATIC src/common/kernels/prefill/gemm.cu src/common/kernels/prefill/i8_gemm.cu
+              src/common/kernels/prefill/moe_f16_relu.cu)
   if(STRATA_ENABLE_HIP)
     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
     target_sources(strata_gemm PRIVATE src/common/kernels/prefill/wmma_gemm.cu)
@@ -483,6 +484,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(strata-glimmer PRIVATE strata_glimmer)
   if(STRATA_BUILD_TESTS)
     # each kernel against its formula in double precision; needs a GPU, no model
+    add_executable(i8_gemm_parity src/common/kernels/prefill/i8_gemm_parity.cpp)
+    target_include_directories(i8_gemm_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(i8_gemm_parity PRIVATE strata_gemm ${_strata_gpu_runtime_target})
+    add_test(NAME i8_gemm_parity COMMAND i8_gemm_parity)
     add_executable(glimmer_layer_parity src/models/glimmer/kernels/layer_parity.cpp)
     target_include_directories(glimmer_layer_parity PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(glimmer_layer_parity PRIVATE strata_glimmer_kernels ${_strata_gpu_runtime_target})

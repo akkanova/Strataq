@@ -21,7 +21,14 @@ tokens as for one.
 
 A prompt is read in pieces of up to 2048 tokens. On NVIDIA cards with the tensor cores for it, `attend_prompt` (in
 `kernels/cuda/attend_prompt.cu`) lets eight tokens share the reading of their cells; `attend` does a token at a time.
-`engine/tests/glimmer/prompt_bench.cpp` shows where the time goes. On an RTX 3080, 85% of it is now the matrix products.
+The matrix products of a prompt are in 8 bits on those cards (`prefill::I8Gemm`; the setting `prompt-i8`), else in FP16.
+`engine/tests/glimmer/prompt_bench.cpp` shows where the time goes: on an RTX 3080, 74% of it is the products.
+
+What made prompts faster on an RTX 3080 (a piece at token 8192, tokens per second): 449 at first, 961 with
+`attend_prompt` and pieces of 2048 instead of 512, 1,344 once `Gemm::native` cut the weights into slices of a multiple
+of 64 rows, and 1,667 to 1,714 with 8-bit products. On that card 8-bit products did 1.35 times as many sums a second
+as FP16, not twice. Over the 34 questions of score-texts.ts, 8 bits scored -0.0055 +- 0.0040 against FP16 (lower is
+better): going on with a text -0.0147 +- 0.0066, repeating a part of it 0.0037 +- 0.0033.
 
 Every layer keeps the keys and values of all tokens (52 KiB a token), although three of four layers read only the last
 2048. So a conversation can go back to any token without restore points.

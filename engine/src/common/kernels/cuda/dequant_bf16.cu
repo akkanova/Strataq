@@ -4,8 +4,10 @@
 // The ggml authors): dequantize_row_q2_0/q4_0/q5_0/q8_0/q3_K/q4_K/q5_K/q6_K/iq4_nl/iq4_xs.
 #include "strata/base/settings.hpp"
 #include "strata/common/kernels/dequant_bf16.hpp"
+#include "strata/common/kernels/i8_rows.cuh"
 #include "strata/base/gpu/tc_sm75.hpp"
 #include "strata/common/kernels/iq_kernels.hpp"
+#include "strata/common/kernels/launch_check.hpp"
 #include "strata/base/gpu/sm120_series.hpp"
 
 #include <cuda_fp16.h>
@@ -284,6 +286,31 @@ __global__ void dequant_wide_kernel(const uint8_t* __restrict__ blocks, int64_t 
 #pragma unroll
     for (int k = 0; k < (int) (8 * sizeof(T) / 16); ++k) o[k] = ((const uint4*) v)[k];
 }
+/// dequant_i8: a block per row, a thread per 8 values of it, which finds the row's largest magnitude first.
+template <int TYPE>
+__global__ void __launch_bounds__(256)
+dequant_i8_kernel(const uint8_t* __restrict__ blocks, int64_t row_bytes, int cols, int8_t* __restrict__ out,
+                  float* __restrict__ scales) {
+    __shared__ float tops[8];
+    const size_t row = blockIdx.x;
+    const uint8_t* const row_blocks = blocks + row * row_bytes;
+    float v[8], top = 0.0f;
+    for (int i = threadIdx.x; i < cols / 8; i += 256) {
+        wide8<TYPE>(row_blocks, i / 4, i % 4, v);
+#pragma unroll
+        for (int k = 0; k < 8; ++k)
+            top = fmaxf(top, fabsf(v[k]));
+    }
+    top = max_of_block(top, tops);
+    const float steps = get_i8_steps(top);
+    for (int i = threadIdx.x; i < cols / 8; i += 256) {
+        wide8<TYPE>(row_blocks, i / 4, i % 4, v);
+        *reinterpret_cast<uint2*>(out + row * cols + i * 8) =
+            make_uint2(round_to_i8(v[0], v[1], v[2], v[3], steps), round_to_i8(v[4], v[5], v[6], v[7], steps));
+    }
+    if (threadIdx.x == 0)
+        scales[row] = get_i8_scale(top);
+}
 bool wide_type(int type) { return type == 12 || type == 13 || type == 14 || type == 23; }
 int g_dequant_wide = -1;   // dequant_set_wide (the parity test); -1 = STRATA_DEQUANT_WIDE, else the card's default
 bool dequant_wide_on() {
@@ -450,6 +477,25 @@ bool dequant_f16_ld(int ggml_type, const void* blocks, int64_t row0, int64_t row
     if (iq_only(ggml_type) || !geometry(ggml_type, be, bb) || cols % be != 0 || rows <= 0 || ld < cols || ld % 8 != 0)
         return false;
     launch<H16>(ggml_type, blocks, row0, rows, cols, reinterpret_cast<H16*>(out), stream, ld);
+    return true;
+}
+
+bool dequant_i8(int ggml_type, const void* blocks, int64_t row0, int64_t rows, int64_t cols, int8_t* out, float* scales,
+                void* stream) {
+    int be = 0, bb = 0;
+    if (!wide_type(ggml_type) || !geometry(ggml_type, be, bb) || cols % be != 0 || rows <= 0) return false;
+    const int64_t row_bytes = cols / be * bb;
+    const uint8_t* const first = (const uint8_t*) blocks + row0 * row_bytes;
+    const auto run = [&](auto kernel) {
+        kernel<<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(first, row_bytes, (int) cols, out, scales);
+    };
+    switch (ggml_type) {
+    case 12: run(dequant_i8_kernel<12>); break;
+    case 13: run(dequant_i8_kernel<13>); break;
+    case 14: run(dequant_i8_kernel<14>); break;
+    case 23: run(dequant_i8_kernel<23>); break;
+    }
+    check_launch("dequant_i8");
     return true;
 }
 
